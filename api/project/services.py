@@ -1353,24 +1353,185 @@ def create_project_workflow(
     return workflow
 
 
+def get_workflow_version(
+    session: Session,
+    source: ProjectWorkflow,
+    version: int | None = None,
+    alias: str | None = None,
+) -> WorkflowVersion:
+    '''
+    Return the version of `source` named by `alias` or `version`, or its latest
+    version when neither is given. Raises 404 if there is no such version.
+    '''
+    if alias is not None:
+        found = session.exec(
+            select(WorkflowVersion)
+            .join(
+                WorkflowVersionAlias,
+                WorkflowVersionAlias.workflow_version_id == WorkflowVersion.id,
+            )
+            .where(
+                WorkflowVersionAlias.workflow_id == source.id,
+                WorkflowVersionAlias.alias == alias,
+            )
+        ).first()
+        detail = f"Workflow {source.id} has no alias '{alias}'."
+    elif version is not None:
+        found = session.exec(
+            select(WorkflowVersion).where(
+                WorkflowVersion.workflow_id == source.id,
+                WorkflowVersion.version == version,
+            )
+        ).first()
+        detail = f"Workflow {source.id} has no version {version}."
+    else:
+        found = session.exec(
+            select(WorkflowVersion)
+            .where(WorkflowVersion.workflow_id == source.id)
+            .order_by(WorkflowVersion.version.desc())
+        ).first()
+        detail = f"Workflow {source.id} has no versions."
+
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+    return found
+
+
+def _copy_version(
+    session: Session, workflow: ProjectWorkflow, version: WorkflowVersion, created_by: str,
+) -> WorkflowVersion:
+    '''
+    Add a copy of `version` (its body, metadata and version attributes) to
+    `workflow`, keeping the source version number. The copy's content_hash is
+    checked against its body on construction, which also verifies the copy.
+    '''
+    copied = WorkflowVersion(
+        workflow_id=workflow.id,
+        version=version.version,
+        definition_uri=version.definition_uri,
+        body=version.body,
+        compression=version.compression,
+        content_hash=version.content_hash,
+        inputs=version.inputs,
+        outputs=version.outputs,
+        created_by=created_by,
+    )
+    session.add(copied)
+    session.flush()
+    for attr in version.attributes or []:
+        session.add(WorkflowVersionAttribute(
+            workflowversion_id=copied.id, key=attr.key, value=attr.value,
+        ))
+    return copied
+
+
+def _mirror_aliases(
+    session: Session,
+    workflow: ProjectWorkflow,
+    source: ProjectWorkflow,
+    source_version: WorkflowVersion,
+    copied: WorkflowVersion,
+    created_by: str,
+) -> None:
+    '''
+    Point the copy's aliases at `copied` for every source alias that points at
+    `source_version`. An alias the copy already has is moved; otherwise it is created.
+    '''
+    for alias in source.aliases or []:
+        if alias.workflow_version_id != source_version.id:
+            continue
+        existing = session.exec(
+            select(WorkflowVersionAlias).where(
+                WorkflowVersionAlias.workflow_id == workflow.id,
+                WorkflowVersionAlias.alias == alias.alias,
+            )
+        ).first()
+        if existing is not None:
+            existing.workflow_version_id = copied.id
+        else:
+            session.add(WorkflowVersionAlias(
+                workflow_id=workflow.id,
+                workflow_version_id=copied.id,
+                alias=alias.alias,
+                created_by=created_by,
+            ))
+
+
+def _update_copy_in_place(
+    session: Session,
+    copy: ProjectWorkflow,
+    source: ProjectWorkflow,
+    version: WorkflowVersion,
+    created_by: str,
+) -> ProjectWorkflow:
+    '''
+    Add `version` to an existing copy of `source`. Copying a version the copy
+    already has with the same content changes nothing. A version number the copy
+    already uses for different content is a conflict.
+    '''
+    existing_version = session.exec(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == copy.id,
+            WorkflowVersion.version == version.version,
+        )
+    ).first()
+    if existing_version is not None:
+        if existing_version.content_hash != version.content_hash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Workflow '{copy.name}' already has version {version.version} "
+                       "with different content.",
+            )
+        copied = existing_version
+    else:
+        copied = _copy_version(session, copy, version, created_by)
+
+    _mirror_aliases(session, copy, source, version, copied, created_by)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Workflow '{copy.name}' changed at the same time; retry.",
+        ) from exc
+    session.refresh(copy)
+    return copy
+
+
 def copy_project_workflow(
     session: Session,
     source: ProjectWorkflow,
     target: Project,
+    version: WorkflowVersion,
     created_by: str,
     name: str | None = None,
 ) -> ProjectWorkflow:
     '''
-    Copy a workflow, with its attributes, every version (including the
-    compressed body and per-version attributes) and its aliases, into the target
-    project.
+    Copy one version of `source` (a version of `source`, passed in as `version`)
+    into the target project.
 
-    The copy gets new ids, and its versions keep the source version numbers.
-    Aliases are re-pointed at the copied versions. Provenance (created_by,
-    created_at) is set to the copy, not carried over from the source.
+    If the target already has a workflow with the name and it was copied from
+    `source`, the version is added to that workflow in place. Otherwise a new
+    workflow is created with the source's attributes and this version. Either
+    way, the source's aliases that point at this version are carried over.
+    Provenance (created_by, created_at) is set to the copy, not the source.
     '''
     new_name = name or source.name
-    _raise_if_workflow_name_taken(session, target.project_id, new_name)
+
+    existing = session.exec(
+        select(ProjectWorkflow).where(
+            ProjectWorkflow.project_id == target.project_id,
+            ProjectWorkflow.name == new_name,
+        )
+    ).first()
+    if existing is not None:
+        if existing.copied_from_workflow_id != source.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Project {target.project_id} already has a workflow named '{new_name}'.",
+            )
+        return _update_copy_in_place(session, existing, source, version, created_by)
 
     workflow = ProjectWorkflow(
         project_id=target.project_id,
@@ -1386,36 +1547,8 @@ def copy_project_workflow(
             workflow_id=workflow.id, key=attr.key, value=attr.value,
         ))
 
-    version_ids: dict[UUID, UUID] = {}
-    for version in sorted(source.versions or [], key=lambda v: v.version):
-        # WorkflowVersion checks content_hash against body on construction, so
-        # passing the source's hash also verifies the copy.
-        copied = WorkflowVersion(
-            workflow_id=workflow.id,
-            version=version.version,
-            definition_uri=version.definition_uri,
-            body=version.body,
-            compression=version.compression,
-            content_hash=version.content_hash,
-            inputs=version.inputs,
-            outputs=version.outputs,
-            created_by=created_by,
-        )
-        session.add(copied)
-        session.flush()
-        version_ids[version.id] = copied.id
-        for attr in version.attributes or []:
-            session.add(WorkflowVersionAttribute(
-                workflowversion_id=copied.id, key=attr.key, value=attr.value,
-            ))
-
-    for alias in source.aliases or []:
-        session.add(WorkflowVersionAlias(
-            workflow_id=workflow.id,
-            workflow_version_id=version_ids[alias.workflow_version_id],
-            alias=alias.alias,
-            created_by=created_by,
-        ))
+    copied = _copy_version(session, workflow, version, created_by)
+    _mirror_aliases(session, workflow, source, version, copied, created_by)
 
     _commit_new_workflow(session, target.project_id, new_name)
     session.refresh(workflow)

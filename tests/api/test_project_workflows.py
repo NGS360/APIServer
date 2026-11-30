@@ -163,19 +163,25 @@ class TestCreate:
 
 class TestCopy:
 
-    def test_a_copy_carries_attributes_versions_bodies_and_aliases(
+    def copy_into(self, client, target_project, source, **payload):
+        return client.post(
+            COPY_URL.format(project_id=target_project.project_id),
+            json={"source_workflow_id": str(source.id), **payload},
+        )
+
+    def roles(self, session, source_project, target_project):
+        grant_project_role(session, target_project, "contrib", "project_contributor")
+        grant_project_role(session, source_project, "contrib", "project_viewer")
+
+    def test_a_copy_takes_only_the_latest_version_by_default(
         self, session, contributor_client
     ):
         source_project = make_project(session, "K001")
         target_project = make_project(session, "K002")
-        grant_project_role(session, target_project, "contrib", "project_contributor")
-        grant_project_role(session, source_project, "contrib", "project_viewer")
+        self.roles(session, source_project, target_project)
         source = make_workflow_with_history(session, source_project, "germline")
 
-        response = contributor_client.post(
-            COPY_URL.format(project_id=target_project.project_id),
-            json={"source_workflow_id": str(source.id)},
-        )
+        response = self.copy_into(contributor_client, target_project, source)
 
         assert response.status_code == 201, response.text
         copy_id = uuid.UUID(response.json()["id"])
@@ -184,31 +190,161 @@ class TestCopy:
         assert copy.project_id == target_project.project_id
         assert copy.name == "germline"
         assert copy.created_by == "contrib"
-
+        assert copy.copied_from_workflow_id == source.id
         assert [(a.key, a.value) for a in copy.attributes] == [("pipeline", "rnaseq")]
 
-        versions = sorted(copy.versions, key=lambda v: v.version)
-        assert [v.version for v in versions] == [1, 2]
-        assert [gzip.decompress(v.body) for v in versions] == [
-            b"workflow v1 {}", b"workflow v2 {}",
-        ]
-        assert [v.definition_uri for v in versions] == [
-            "s3://example/v1.wdl", "s3://example/v2.wdl",
-        ]
-        assert versions[0].inputs == [{"name": "fastq"}]
-        assert versions[0].outputs == [{"name": "bam"}]
-        assert [(a.key, a.value) for a in versions[1].attributes] == [("container", "img:2")]
-        assert all(v.created_by == "contrib" for v in versions)
-        assert all(v.id not in {sv.id for sv in source.versions} for v in versions)
+        assert [v.version for v in copy.versions] == [2]
+        version = copy.versions[0]
+        assert gzip.decompress(version.body) == b"workflow v2 {}"
+        assert version.definition_uri == "s3://example/v2.wdl"
+        assert version.created_by == "contrib"
+        assert [(a.key, a.value) for a in version.attributes] == [("container", "img:2")]
 
-        aliases = {a.alias: a.workflow_version_id for a in copy.aliases}
-        assert aliases == {"production": versions[0].id, "development": versions[1].id}
+        # The alias that points at the copied version comes along; the other does not.
+        assert {a.alias: a.workflow_version_id for a in copy.aliases} == {
+            "development": version.id,
+        }
 
         # The source is untouched.
         session.refresh(source)
         assert len(source.versions) == 2
-        assert {a.workflow_version_id for a in source.aliases} == {
-            sv.id for sv in source.versions
+
+    def test_a_copy_can_name_a_version(self, session, contributor_client):
+        source_project = make_project(session, "K012")
+        target_project = make_project(session, "K013")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+
+        response = self.copy_into(contributor_client, target_project, source, version=1)
+
+        assert response.status_code == 201, response.text
+        copy = session.get(ProjectWorkflow, uuid.UUID(response.json()["id"]))
+        assert [v.version for v in copy.versions] == [1]
+        assert gzip.decompress(copy.versions[0].body) == b"workflow v1 {}"
+        assert {a.alias: a.workflow_version_id for a in copy.aliases} == {
+            "production": copy.versions[0].id,
+        }
+
+    def test_a_copy_can_name_a_version_by_alias(self, session, contributor_client):
+        source_project = make_project(session, "K014")
+        target_project = make_project(session, "K015")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+
+        response = self.copy_into(
+            contributor_client, target_project, source, alias="production",
+        )
+
+        assert response.status_code == 201, response.text
+        copy = session.get(ProjectWorkflow, uuid.UUID(response.json()["id"]))
+        assert [v.version for v in copy.versions] == [1]
+
+    def test_a_version_and_an_alias_together_are_refused(self, session, contributor_client):
+        source_project = make_project(session, "K016")
+        target_project = make_project(session, "K017")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+
+        response = self.copy_into(
+            contributor_client, target_project, source, version=1, alias="production",
+        )
+
+        assert response.status_code == 400, response.text
+
+    def test_an_unknown_version_or_alias_is_not_found(self, session, contributor_client):
+        source_project = make_project(session, "K018")
+        target_project = make_project(session, "K019")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+
+        by_number = self.copy_into(contributor_client, target_project, source, version=9)
+        by_alias = self.copy_into(contributor_client, target_project, source, alias="nope")
+
+        assert by_number.status_code == 404, by_number.text
+        assert by_alias.status_code == 404, by_alias.text
+
+    def test_copying_again_with_the_same_name_adds_the_version_in_place(
+        self, session, contributor_client
+    ):
+        source_project = make_project(session, "K020")
+        target_project = make_project(session, "K021")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+        first = self.copy_into(contributor_client, target_project, source, version=1)
+        assert first.status_code == 201, first.text
+
+        # A new version is released to the source; copy the latest again.
+        session.add(WorkflowVersion(
+            workflow_id=source.id, version=3,
+            definition_uri="s3://example/v3.wdl",
+            body=gzip.compress(b"workflow v3 {}"),
+            created_by="author",
+        ))
+        session.commit()
+        second = self.copy_into(contributor_client, target_project, source)
+
+        assert second.status_code == 201, second.text
+        assert second.json()["id"] == first.json()["id"]
+        copies = session.exec(
+            select(ProjectWorkflow).where(ProjectWorkflow.project_id == target_project.project_id)
+        ).all()
+        assert len(copies) == 1
+        assert [v.version for v in sorted(copies[0].versions, key=lambda v: v.version)] == [1, 3]
+
+    def test_copying_the_same_version_again_changes_nothing(
+        self, session, contributor_client
+    ):
+        source_project = make_project(session, "K022")
+        target_project = make_project(session, "K023")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+        self.copy_into(contributor_client, target_project, source, version=1)
+
+        response = self.copy_into(contributor_client, target_project, source, version=1)
+
+        assert response.status_code == 201, response.text
+        copy = session.get(ProjectWorkflow, uuid.UUID(response.json()["id"]))
+        assert [v.version for v in copy.versions] == [1]
+
+    def test_an_in_place_update_moves_the_alias_to_the_new_version(
+        self, session, contributor_client
+    ):
+        source_project = make_project(session, "K024")
+        target_project = make_project(session, "K025")
+        self.roles(session, source_project, target_project)
+        source = make_workflow_with_history(session, source_project, "germline")
+        self.copy_into(contributor_client, target_project, source, alias="development")
+
+        # Release v3 and move the source's development alias to it.
+        v3 = WorkflowVersion(
+            workflow_id=source.id, version=3,
+            definition_uri="s3://example/v3.wdl",
+            body=gzip.compress(b"workflow v3 {}"),
+            created_by="author",
+        )
+        session.add(v3)
+        session.commit()
+        session.refresh(v3)
+        dev = session.exec(
+            select(WorkflowVersionAlias).where(
+                WorkflowVersionAlias.workflow_id == source.id,
+                WorkflowVersionAlias.alias == "development",
+            )
+        ).one()
+        dev.workflow_version_id = v3.id
+        session.add(dev)
+        session.commit()
+
+        response = self.copy_into(
+            contributor_client, target_project, source, alias="development",
+        )
+
+        assert response.status_code == 201, response.text
+        copy = session.get(ProjectWorkflow, uuid.UUID(response.json()["id"]))
+        by_number = {v.version: v for v in copy.versions}
+        assert sorted(by_number) == [2, 3]
+        assert {a.alias: a.workflow_version_id for a in copy.aliases} == {
+            "development": by_number[3].id,
         }
 
     def test_the_copy_can_be_given_a_new_name(self, session, contributor_client):
