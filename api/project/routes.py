@@ -889,13 +889,18 @@ def create_workflow_version(
 def copy_workflow_into_project(
     request: Request,
     session: SessionDep,
-    project: ProjectDep,
+    destination_project: ProjectDep,
     source_workflow: ProjectWorkflowCopy,
     current_user: CurrentUser,
     authz: AuthzDep,
 ) -> ProjectWorkflow:
     """
-    Copy a workflow, with its versions, attributes and aliases, into this project.
+    Copy one version of a workflow into this project. The version is the one named by
+    `version` or `alias` (not both), or the latest if neither is given.
+
+    If this project already has a workflow with the same name that was copied from
+    this source, the version is added to that copy in place. A different name
+    creates a separate copy.
 
     The target project is checked by the route guard (workflow:create). The
     source is checked here: the caller must hold project:read on the source
@@ -916,10 +921,25 @@ def copy_workflow_into_project(
         scope=f"source project {source_project.project_id}",
     )
 
+    if source_workflow.alias is not None and source_workflow.version is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot specify both alias ({source_workflow.alias}) "
+                   f"and version ({source_workflow.version}).",
+        )
+
+    version = services.get_workflow_version(
+        session,
+        source,
+        version=source_workflow.version,
+        alias=source_workflow.alias,
+    )
+
     return services.copy_project_workflow(
         session,
         source=source,
-        target=project,
+        target=destination_project,
+        version=version,
         created_by=current_user.username,
         name=source_workflow.name,
     )

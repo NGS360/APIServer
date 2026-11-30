@@ -377,8 +377,11 @@ class ProjectWorkflowCopy(SQLModel):
     """
     Request body for POST /projects/{project_id}/workflows/copy.
 
-    `name` is the name for the copy in the target project; it defaults to the
-    source workflow's name.
+    Copies one version of the source: the one named by `version` or `alias`
+    (not both), or its latest version if neither is given. `name` is the name
+    in the target project and defaults to the source's name.
     """
     source_workflow_id: uuid.UUID
+    version: int | None = None
+    alias: str | None = Field(default=None, min_length=1)
     name: str | None = Field(default=None, min_length=1, max_length=255)
