@@ -689,7 +689,11 @@ class TestCreateVersion:
         grant_project_role(session, project, "viewer", "project_viewer")
         # Created directly: the test client acts as the viewer, so a contributor
         # request can't be made in the same test.
-        workflow = ProjectWorkflow(project_id=project.project_id, name="germline", created_by="contrib")
+        workflow = ProjectWorkflow(
+            project_id=project.project_id,
+            name="germline",
+            created_by="contrib"
+        )
         session.add(workflow)
         session.commit()
         session.refresh(workflow)

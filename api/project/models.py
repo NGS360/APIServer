@@ -332,7 +332,10 @@ class WorkflowVersionAttributeCreate(SQLModel):
 
 
 class WorkflowDefinitionInput(SQLModel):
-    """ The definition and version-level fields shared by the create-workflow and create-version requests """
+    """
+    The definition and version-level fields shared by
+    the create-workflow and create-version requests
+    """
     version_attributes: List[WorkflowVersionAttributeCreate] | None = None
 
     # Provide a definition_uri or body but not both

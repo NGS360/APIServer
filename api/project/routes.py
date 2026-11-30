@@ -821,7 +821,8 @@ def get_project_workflows(
     tags=["Project Endpoints"],
     status_code=status.HTTP_201_CREATED,
     responses={
-        400: {"description": "Neither body nor definition_uri was provided, or definition_uri could not be read"},
+        400: {"description": "Neither body nor definition_uri was provided, "
+                             "or definition_uri could not be read"},
         409: {"description": "The project already has a workflow with this name"},
     },
     dependencies=[Depends(require_project_permission(Permission.WORKFLOW_CREATE))],
@@ -847,7 +848,8 @@ def create_workflow_in_project(
     tags=["Project Endpoints"],
     status_code=status.HTTP_201_CREATED,
     responses={
-        400: {"description": "Neither body nor definition_uri was provided, or the definition could not be read"},
+        400: {"description": "Neither body nor definition_uri was provided, "
+                             "or the definition could not be read"},
         404: {"description": "The workflow does not exist in this project"},
         409: {"description": "A concurrent request added a version first; retry"},
     },
