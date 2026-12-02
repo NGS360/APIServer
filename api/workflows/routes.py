@@ -14,21 +14,21 @@ from api.rbac.deps import (
 from api.rbac.permissions import Permission
 from api.project import services
 from api.project.models import (
-    ProjectWorkflow
+    ProjectWorkflowPublic
 )
 router = APIRouter(prefix="/workflows")
 
 
 @router.get(
     "/{workflow_id}",
-    response_model=ProjectWorkflow,
+    response_model=ProjectWorkflowPublic,
     tags=["Workflow Endpoints"],
     dependencies=[Depends(require_permission(Permission.WORKFLOW_READ))],
 )
 def get_workflow_by_id(
     session: SessionDep, workflow_id: UUID,
-) -> ProjectWorkflow:
-    """Returns a single workflow by its ID."""
+) -> ProjectWorkflowPublic:
+    """Returns a single workflow by its ID, with its versions."""
     workflow = services.get_workflow_by_id(
         session=session, workflow_id=workflow_id,
     )
@@ -37,4 +37,4 @@ def get_workflow_by_id(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Workflow {workflow_id} not found.",
         )
-    return workflow
+    return ProjectWorkflowPublic.from_workflow(workflow)

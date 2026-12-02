@@ -1295,8 +1295,10 @@ def get_project_workflows(session, project, workflow_name=None) -> list[ProjectW
     '''
     Return list of workflows associated with a project, optionally filter on workflow name
     '''
-    stmt = select(ProjectWorkflow).where(
-        ProjectWorkflow.project_id == project.project_id
+    stmt = (
+        select(ProjectWorkflow)
+        .where(ProjectWorkflow.project_id == project.project_id)
+        .options(selectinload(ProjectWorkflow.versions))  # type: ignore[arg-type]
     )
     if workflow_name:
         stmt = stmt.where(ProjectWorkflow.name == workflow_name)

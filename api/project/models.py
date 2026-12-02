@@ -376,6 +376,38 @@ class WorkflowVersionPublic(SQLModel):
     created_by: str
 
 
+class ProjectWorkflowPublic(SQLModel):
+    """
+    A workflow as returned by the API, with its versions (oldest first).
+
+    `ProjectWorkflow` itself cannot be the response model: its `versions`
+    relationship is not a pydantic field, so FastAPI would silently drop it.
+    """
+    id: uuid.UUID
+    project_id: str
+    name: str
+    created_at: datetime
+    created_by: str
+    copied_from_workflow_id: uuid.UUID | None = None
+    versions: list[WorkflowVersionPublic] = []
+
+    @classmethod
+    def from_workflow(cls, workflow: "ProjectWorkflow") -> "ProjectWorkflowPublic":
+        versions = sorted(workflow.versions or [], key=lambda v: v.version)
+        return cls(
+            id=workflow.id,
+            project_id=workflow.project_id,
+            name=workflow.name,
+            created_at=workflow.created_at,
+            created_by=workflow.created_by,
+            copied_from_workflow_id=workflow.copied_from_workflow_id,
+            versions=[
+                WorkflowVersionPublic.model_validate(v, from_attributes=True)
+                for v in versions
+            ],
+        )
+
+
 class ProjectWorkflowCopy(SQLModel):
     """
     Request body for POST /projects/{project_id}/workflows/copy.

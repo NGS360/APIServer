@@ -30,7 +30,7 @@ from api.project.models import (
     ProjectUpdate,
     ProjectPublic,
     ProjectsPublic,
-    ProjectWorkflow,
+    ProjectWorkflowPublic,
     ProjectWorkflowCopy,
     ProjectWorkflowCreate,
     ProjectWorkflowVersionCreate,
@@ -801,7 +801,7 @@ def remove_project_member(
 
 @router.get(
     "/{project_id}/workflows",
-    response_model=list[ProjectWorkflow],
+    response_model=list[ProjectWorkflowPublic],
     tags=["Project Endpoints"],
     dependencies=[Depends(require_project_permission(Permission.PROJECT_READ))],
 )
@@ -809,15 +809,19 @@ def get_project_workflows(
     session: SessionDep,
     project: ProjectDep,
     name: str | None = Query(None, description="Filter workflows by name"),
-) -> list[ProjectWorkflow]:
-    """ Return workflows in a project optionally filtered by workflow name """
+) -> list[ProjectWorkflowPublic]:
+    """
+    Return workflows in a project optionally filtered by workflow name.
+
+    Each workflow carries its `versions` (metadata only, oldest first).
+    """
     workflows = services.get_project_workflows(session, project, name)
-    return workflows
+    return [ProjectWorkflowPublic.from_workflow(w) for w in workflows]
 
 
 @router.post(
     "/{project_id}/workflows",
-    response_model=ProjectWorkflow,
+    response_model=ProjectWorkflowPublic,
     tags=["Project Endpoints"],
     status_code=status.HTTP_201_CREATED,
     responses={
@@ -832,14 +836,15 @@ def create_workflow_in_project(
     project: ProjectDep,
     workflow_in: ProjectWorkflowCreate,
     current_user: CurrentUser,
-) -> ProjectWorkflow:
+) -> ProjectWorkflowPublic:
     """
     Create a workflow in a project along with its first version (version 1).
     The version's definition comes from `body` or `definition_uri`, one of which is required.
     """
-    return services.create_project_workflow(
+    workflow = services.create_project_workflow(
         session, project, workflow_in, created_by=current_user.username,
     )
+    return ProjectWorkflowPublic.from_workflow(workflow)
 
 
 @router.post(
@@ -879,7 +884,7 @@ def create_workflow_version(
 
 @router.post(
     "/{project_id}/workflows/copy",
-    response_model=ProjectWorkflow,
+    response_model=ProjectWorkflowPublic,
     tags=["Project Endpoints"],
     status_code=status.HTTP_201_CREATED,
     responses={
@@ -895,7 +900,7 @@ def copy_workflow_into_project(
     source_workflow: ProjectWorkflowCopy,
     current_user: CurrentUser,
     authz: AuthzDep,
-) -> ProjectWorkflow:
+) -> ProjectWorkflowPublic:
     """
     Copy one version of a workflow into this project. The version is the one named by
     `version` or `alias` (not both), or the latest if neither is given.
@@ -937,7 +942,7 @@ def copy_workflow_into_project(
         alias=source_workflow.alias,
     )
 
-    return services.copy_project_workflow(
+    copy = services.copy_project_workflow(
         session,
         source=source,
         target=destination_project,
@@ -945,3 +950,4 @@ def copy_workflow_into_project(
         created_by=current_user.username,
         name=source_workflow.name,
     )
+    return ProjectWorkflowPublic.from_workflow(copy)

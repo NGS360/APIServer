@@ -721,3 +721,43 @@ class TestCreateVersion:
             select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow_id)
         ).all()
         assert [v.version for v in versions] == [1]
+
+
+class TestList:
+
+    def test_each_workflow_is_listed_with_its_versions_oldest_first(
+        self, session, contributor_client,
+    ):
+        project = make_project(session, "L001")
+        grant_project_role(session, project, "contrib", "project_contributor")
+        make_workflow_with_history(session, project, "germline")
+
+        response = contributor_client.get(
+            CREATE_URL.format(project_id=project.project_id),
+        )
+
+        assert response.status_code == 200, response.text
+        [workflow] = response.json()
+        assert workflow["name"] == "germline"
+        assert [v["version"] for v in workflow["versions"]] == [1, 2]
+        assert workflow["versions"][0]["definition_uri"] == "s3://example/v1.wdl"
+        assert workflow["versions"][1]["definition_uri"] == "s3://example/v2.wdl"
+        # Metadata only: the stored body is never returned.
+        assert "body" not in workflow["versions"][0]
+
+    def test_a_workflow_with_no_versions_lists_with_an_empty_list(
+        self, session, contributor_client,
+    ):
+        project = make_project(session, "L002")
+        grant_project_role(session, project, "contrib", "project_contributor")
+        session.add(ProjectWorkflow(
+            project_id=project.project_id, name="bare", created_by="author",
+        ))
+        session.commit()
+
+        response = contributor_client.get(
+            CREATE_URL.format(project_id=project.project_id),
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()[0]["versions"] == []
