@@ -201,11 +201,17 @@ def test_keys_of_other_accounts_are_untouched(session, svc):
 
 
 def test_recently_used_survives_naive_timestamps(session, svc):
-    """MySQL hands back naive datetimes; comparing them to an aware now() raises."""
+    """Some databases hand back naive datetimes; comparing them to an aware now() raises.
+
+    The value is set in memory only and the key is expunged, so it is never
+    flushed: sqlmodel's UTCDateTime refuses naive values on write, and the app
+    only ever writes aware ones. This exercises recently_used directly with the
+    naive shape it may be given.
+    """
     key, _ = mint(session, svc, "in use")
-    key.last_used_at = datetime.now(timezone.utc).replace(tzinfo=None)
-    session.add(key)
     session.commit()
+    key.last_used_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.expunge(key)
 
     assert script.recently_used([key]) == [key]
 
