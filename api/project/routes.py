@@ -3,6 +3,7 @@ Routes/endpoints for the Project API
 """
 
 from typing import Literal, List as TypingList
+from uuid import UUID
 from fastapi import (
     APIRouter, Depends, HTTPException, Query, Request, UploadFile, status,
 )
@@ -29,6 +30,11 @@ from api.project.models import (
     ProjectUpdate,
     ProjectPublic,
     ProjectsPublic,
+    ProjectWorkflowPublic,
+    ProjectWorkflowCopy,
+    ProjectWorkflowCreate,
+    ProjectWorkflowVersionCreate,
+    WorkflowVersionPublic,
 )
 from api.samples.models import (
     SampleCreate,
@@ -787,3 +793,161 @@ def remove_project_member(
     user = rbac_services.get_user_or_404(session, username)
     rbac_services.remove_project_member(session, project.id, user)
     return list_project_members(session, project)
+
+
+###############################################################################
+# Project Workflow Endpoints /api/v1/projects/{project_id}/workflows
+###############################################################################
+
+@router.get(
+    "/{project_id}/workflows",
+    response_model=list[ProjectWorkflowPublic],
+    tags=["Project Endpoints"],
+    dependencies=[Depends(require_project_permission(Permission.PROJECT_READ))],
+)
+def get_project_workflows(
+    session: SessionDep,
+    project: ProjectDep,
+    name: str | None = Query(None, description="Filter workflows by name"),
+) -> list[ProjectWorkflowPublic]:
+    """
+    Return workflows in a project optionally filtered by workflow name.
+
+    Each workflow carries its `versions` (metadata only, oldest first).
+    """
+    workflows = services.get_project_workflows(session, project, name)
+    return [ProjectWorkflowPublic.from_workflow(w) for w in workflows]
+
+
+@router.post(
+    "/{project_id}/workflows",
+    response_model=ProjectWorkflowPublic,
+    tags=["Project Endpoints"],
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        400: {"description": "Neither body nor definition_uri was provided, "
+                             "or definition_uri could not be read"},
+        409: {"description": "The project already has a workflow with this name"},
+    },
+    dependencies=[Depends(require_project_permission(Permission.WORKFLOW_CREATE))],
+)
+def create_workflow_in_project(
+    session: SessionDep,
+    project: ProjectDep,
+    workflow_in: ProjectWorkflowCreate,
+    current_user: CurrentUser,
+) -> ProjectWorkflowPublic:
+    """
+    Create a workflow in a project along with its first version (version 1).
+    The version's definition comes from `body` or `definition_uri`, one of which is required.
+    """
+    workflow = services.create_project_workflow(
+        session, project, workflow_in, created_by=current_user.username,
+    )
+    return ProjectWorkflowPublic.from_workflow(workflow)
+
+
+@router.post(
+    "/{project_id}/workflows/{workflow_id}/versions",
+    response_model=WorkflowVersionPublic,
+    tags=["Project Endpoints"],
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        400: {"description": "Neither body nor definition_uri was provided, "
+                             "or the definition could not be read"},
+        404: {"description": "The workflow does not exist in this project"},
+        409: {"description": "A concurrent request added a version first; retry"},
+    },
+    dependencies=[Depends(require_project_permission(Permission.WORKFLOW_CREATE))],
+)
+def create_workflow_version(
+    session: SessionDep,
+    project: ProjectDep,
+    workflow_id: UUID,
+    version_in: ProjectWorkflowVersionCreate,
+    current_user: CurrentUser,
+) -> WorkflowVersionPublic:
+    """
+    Add a new version to a workflow. The version number is one more than the
+    workflow's latest version. The definition comes from `body` or `definition_uri`.
+    """
+    workflow = services.get_workflow_by_id(session, workflow_id)
+    if workflow is None or workflow.project_id != project.project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow {workflow_id} not found in project {project.project_id}.",
+        )
+    return services.create_project_workflow_version(
+        session, workflow, version_in, created_by=current_user.username,
+    )
+
+
+@router.post(
+    "/{project_id}/workflows/copy",
+    response_model=ProjectWorkflowPublic,
+    tags=["Project Endpoints"],
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        404: {"description": "The source workflow does not exist"},
+        409: {"description": "The project already has a workflow with this name"},
+    },
+    dependencies=[Depends(require_project_permission(Permission.WORKFLOW_CREATE))],
+)
+def copy_workflow_into_project(
+    request: Request,
+    session: SessionDep,
+    destination_project: ProjectDep,
+    source_workflow: ProjectWorkflowCopy,
+    current_user: CurrentUser,
+    authz: AuthzDep,
+) -> ProjectWorkflowPublic:
+    """
+    Copy one version of a workflow into this project. The version is the one named by
+    `version` or `alias` (not both), or the latest if neither is given.
+
+    If this project already has a workflow with the same name that was copied from
+    this source, the version is added to that copy in place. A different name
+    creates a separate copy.
+
+    The target project is checked by the route guard (workflow:create). The
+    source is checked here: the caller must hold project:read on the source
+    project, because a copy would otherwise read a workflow they could not view.
+    """
+    source = services.get_workflow_by_id(session, source_workflow.source_workflow_id)
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow {source_workflow.source_workflow_id} not found.",
+        )
+
+    source_project = services.get_project_of_workflow(session, source)
+    decide(
+        request,
+        authz.has_in_project(Permission.PROJECT_READ, source_project.id),
+        (Permission.PROJECT_READ,),
+        scope=f"source project {source_project.project_id}",
+    )
+
+    if source_workflow.alias is not None and source_workflow.version is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot specify both alias ({source_workflow.alias}) "
+                   f"and version ({source_workflow.version}).",
+        )
+
+    version = services.get_workflow_version(
+        session,
+        source,
+        version=source_workflow.version,
+        alias=source_workflow.alias,
+    )
+
+    copy = services.copy_project_workflow(
+        session,
+        source=source,
+        target=destination_project,
+        version=version,
+        created_by=current_user.username,
+        name=source_workflow.name,
+    )
+    return ProjectWorkflowPublic.from_workflow(copy)
