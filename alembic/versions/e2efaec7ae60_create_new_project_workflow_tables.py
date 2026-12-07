@@ -56,6 +56,7 @@ def upgrade() -> None:
     sa.Column('outputs', sa.JSON(), nullable=True),
     sa.Column('created_at', sa.DateTime(), nullable=False),
     sa.Column('created_by', sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+    sa.Column('external_engine_workflow_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True),
     sa.ForeignKeyConstraint(['created_by'], ['users.username'], ),
     sa.ForeignKeyConstraint(['workflow_id'], ['projectworkflow.id'], ),
     sa.PrimaryKeyConstraint('id'),

@@ -32,6 +32,8 @@ from api.jobs.services import submit_batch_job
 
 from core.utils import define_search_body, interpolate
 
+from api.project.lambda_services import post_workflow_to_lambda
+
 from api.project.models import (
     Project,
     ProjectAttribute,
@@ -1465,6 +1467,13 @@ def create_project_workflow(
 
     _commit_new_workflow(session, project.project_id, workflow.name)
     session.refresh(new_workflow)
+    session.refresh(new_version)
+
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    new_version.external_engine_workflow_id = post_workflow_to_lambda(new_version)
+    session.add(new_version)
+    session.commit()
+
     return new_workflow
 
 
@@ -1512,6 +1521,10 @@ def create_project_workflow_version(
             detail=f"Workflow {workflow.id} got a new version at the same time; retry.",
         ) from exc
     session.refresh(new_version)
+    # TODO: Call Lambda fn to deploy new version of the workflow.
+    external_engine_workflow_id = post_workflow_to_lambda(new_version)
+    # TODO: Store the deployment id
+
     return new_version
 
 
@@ -1714,4 +1727,9 @@ def copy_project_workflow(
 
     _commit_new_workflow(session, target.project_id, new_name)
     session.refresh(workflow)
+
+    # TODO: Call Lambda fn to deploy v1 of workflow
+    external_engine_workflow_id = _post_workflow_to_lambda(new_workflow)
+    # TODO: Store the deployment id
+
     return workflow
