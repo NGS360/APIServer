@@ -288,8 +288,11 @@ class WorkflowVersion(SQLModel, table=True):
         back_populates="workflowversion",
     )
     # deployments: List["WorkflowDeployment"] | None = Relationship(
-    #    back_populates="workflowversion",
+    #   back_populates="workflowversion",
     # )
+    # Id the execution engine assigned when the workflow was registered via the Lambda.
+    # Null if the Lambda is not configured or registration did not return an id.
+    external_engine_workflow_id: str | None = Field(default=None)
 
 
 class ProjectWorkflow(SQLModel, table=True):
@@ -374,6 +377,21 @@ class WorkflowVersionPublic(SQLModel):
     outputs: list[dict] | None
     created_at: datetime
     created_by: str
+
+    @classmethod
+    def from_workflowversion(cls, workflow: "WorkflowVersion") -> "WorkflowVersionPublic":
+        return cls(
+            id=workflow.id,
+            workflow_id=workflow.workflow_id,
+            version=workflow.version,
+            definition_uri=workflow.definition_uri,
+            compression=workflow.compression,
+            content_hash=workflow.content_hash,
+            inputs=workflow.inputs,
+            outputs=workflow.outputs,
+            created_at=workflow.created_at,
+            created_by=workflow.created_by,
+        )
 
 
 class ProjectWorkflowPublic(SQLModel):

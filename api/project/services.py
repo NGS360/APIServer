@@ -32,6 +32,8 @@ from api.jobs.services import submit_batch_job
 
 from core.utils import define_search_body, interpolate
 
+from api.project.lambda_services import post_workflow_to_lambda
+
 from api.project.models import (
     Project,
     ProjectAttribute,
@@ -1465,6 +1467,13 @@ def create_project_workflow(
 
     _commit_new_workflow(session, project.project_id, workflow.name)
     session.refresh(new_workflow)
+    session.refresh(new_version)
+
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    new_version.external_engine_workflow_id = post_workflow_to_lambda(new_version)
+    session.add(new_version)
+    session.commit()
+
     return new_workflow
 
 
@@ -1487,6 +1496,12 @@ def create_project_workflow_version(
     latest = session.exec(
         select(func.max(WorkflowVersion.version)).where(
             WorkflowVersion.workflow_id == workflow.id
+        )
+    ).one()
+    first_version = session.exec(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == workflow.id,
+            WorkflowVersion.version == 1
         )
     ).one()
     new_version = WorkflowVersion(
@@ -1512,6 +1527,14 @@ def create_project_workflow_version(
             detail=f"Workflow {workflow.id} got a new version at the same time; retry.",
         ) from exc
     session.refresh(new_version)
+
+    # Call Lambda fn to deploy a new version of workflow and store the deployment id
+    new_version.external_engine_workflow_id = post_workflow_to_lambda(
+        new_version, first_version.external_engine_workflow_id
+    )
+    session.add(new_version)
+    session.commit()
+
     return new_version
 
 
@@ -1714,4 +1737,10 @@ def copy_project_workflow(
 
     _commit_new_workflow(session, target.project_id, new_name)
     session.refresh(workflow)
+
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    copied.external_engine_workflow_id = post_workflow_to_lambda(copied)
+    session.add(copied)
+    session.commit()
+
     return workflow
