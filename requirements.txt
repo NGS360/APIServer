@@ -14,13 +14,13 @@ anyio==4.14.2
     #   langsmith
     #   starlette
     #   watchfiles
-authlib==1.9.10
+authlib==1.9.11
     # via ngs360-server
-bcrypt==5.0.0
+bcrypt==5.1.0
     # via ngs360-server
-boto3==1.44.13
+boto3==1.44.19
     # via ngs360-server
-botocore==1.44.16
+botocore==1.44.20
     # via
     #   boto3
     #   s3transfer
@@ -167,7 +167,7 @@ pydantic-core==2.50.5
     # via pydantic
 pydantic-extra-types==2.11.1
     # via fastapi
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via
     #   fastapi
     #   ngs360-server
@@ -277,7 +277,7 @@ uuid-utils==0.17.0
     # via
     #   langchain-core
     #   langsmith
-uvicorn==0.54.0
+uvicorn==0.55.0
     # via
     #   fastapi
     #   fastapi-cli
