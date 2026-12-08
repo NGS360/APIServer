@@ -5,7 +5,6 @@ Models for the Settings API
 from datetime import datetime
 from sqlmodel import SQLModel, Field, Column
 from sqlalchemy import JSON, text
-from pydantic import ConfigDict
 
 
 class Setting(SQLModel, table=True):
@@ -25,7 +24,7 @@ class Setting(SQLModel, table=True):
         default=None, sa_column_kwargs={"onupdate": text("CURRENT_TIMESTAMP")}
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class SettingUpdate(SQLModel):

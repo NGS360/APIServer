@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from sqlalchemy import Index
 from sqlmodel import SQLModel, Field
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 
 class JobStatus(str, Enum):
@@ -63,7 +63,7 @@ class BatchJob(SQLModel, table=True):
         Index("ix_batchjob_user", "user"),
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class BatchJobUpdate(SQLModel):
@@ -86,7 +86,7 @@ class BatchJobPublic(SQLModel):
     project_id: str | None = None
     sequencing_run_id: str | None = None
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class BatchJobsPublic(SQLModel):

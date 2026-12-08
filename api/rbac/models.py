@@ -26,7 +26,6 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import ConfigDict
 from sqlmodel import Field, SQLModel, UniqueConstraint
 
 from api.rbac.permissions import Permission
@@ -75,7 +74,7 @@ class Role(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class RolePermission(SQLModel, table=True):
