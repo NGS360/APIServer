@@ -19,7 +19,7 @@ import re
 from typing import List, TYPE_CHECKING
 import uuid
 
-from pydantic import ConfigDict, model_validator
+from pydantic import model_validator
 from sqlalchemy import BigInteger
 from sqlmodel import Field, Relationship, SQLModel, UniqueConstraint
 
@@ -238,7 +238,7 @@ class File(SQLModel, table=True):
         sa_relationship_kwargs={"cascade": "all, delete-orphan"}
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
     @property
     def filename(self) -> str:
@@ -382,7 +382,7 @@ class FileCreate(SQLModel):
     hashes: dict[str, str] | None = None  # {"md5": "abc...", "sha256": "def..."}
     tags: dict[str, str] | None = None  # {"type": "alignment", "format": "bam"}
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
     def validate_at_least_one_entity(self):
@@ -431,7 +431,7 @@ class FileUploadCreate(SQLModel):
     relative_path: str | None = None
     overwrite: bool = False
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
     def validate_exactly_one_entity(self):
@@ -579,7 +579,7 @@ class FileUpdate(SQLModel):
     # setting it would defeat the only thing it is for.
     storage_backend: str | None = None
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
 
 class FilesPublic(SQLModel):

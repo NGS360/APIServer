@@ -6,7 +6,7 @@ from enum import Enum
 import uuid
 from sqlalchemy import Column, Text
 from sqlmodel import Field, SQLModel
-from pydantic import EmailStr, ConfigDict
+from pydantic import EmailStr
 
 
 class User(SQLModel, table=True):
@@ -40,7 +40,7 @@ class User(SQLModel, table=True):
     failed_login_attempts: int = Field(default=0)
     locked_until: datetime | None = Field(default=None)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class RefreshToken(SQLModel, table=True):
@@ -57,7 +57,7 @@ class RefreshToken(SQLModel, table=True):
     revoked_at: datetime | None = Field(default=None)
     device_info: str | None = Field(default=None, max_length=500)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class OAuthProviderName(str, Enum):
@@ -90,7 +90,7 @@ class OAuthProvider(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class PasswordResetToken(SQLModel, table=True):
@@ -106,7 +106,7 @@ class PasswordResetToken(SQLModel, table=True):
     used: bool = Field(default=False)
     used_at: datetime | None = Field(default=None)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class EmailVerificationToken(SQLModel, table=True):
@@ -122,7 +122,7 @@ class EmailVerificationToken(SQLModel, table=True):
     used: bool = Field(default=False)
     used_at: datetime | None = Field(default=None)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 # Request/Response Models
@@ -245,7 +245,7 @@ class APIKey(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     revoked_at: datetime | None = Field(default=None)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class APIKeyCreate(SQLModel):

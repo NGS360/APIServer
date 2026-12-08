@@ -4,14 +4,22 @@ Services for the Project API
 
 from datetime import datetime, timezone as tz
 from typing import Literal
+from uuid import UUID
+import gzip
+import io
+import zipfile
+import zlib
+
 import boto3
 import logging
+from smart_open import open as smart_open
 
 from fastapi import HTTPException, status
 from api.utils import check_duplicate_attribute_keys
 from pydantic import PositiveInt, ValidationError
 from pytz import timezone
 from sqlmodel import Session, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from opensearchpy import OpenSearch
 import yaml
@@ -24,6 +32,8 @@ from api.jobs.services import submit_batch_job
 
 from core.utils import define_search_body, interpolate
 
+from api.project.lambda_services import post_workflow_to_lambda
+
 from api.project.models import (
     Project,
     ProjectAttribute,
@@ -31,6 +41,13 @@ from api.project.models import (
     ProjectUpdate,
     ProjectPublic,
     ProjectsPublic,
+    ProjectWorkflow,
+    ProjectWorkflowCreate,
+    WorkflowDefinitionInput,
+    WorkflowAttribute,
+    WorkflowVersion,
+    WorkflowVersionAlias,
+    WorkflowVersionAttribute,
 )
 from api.search.models import SearchDocument
 from api.search.services import (
@@ -1261,3 +1278,469 @@ def ingest_vendor_data(
         user=user,
         project_id=project.project_id
     )
+
+
+###############################################################################
+# Project Workflow Methods
+###############################################################################
+
+def get_workflow_by_id(
+    session: Session, workflow_id: UUID
+) -> ProjectWorkflow | None:
+    ''' Return a single workflow by id UUID '''
+    workflow = session.exec(
+        select(ProjectWorkflow).where(ProjectWorkflow.id == workflow_id)
+    ).first()
+    return workflow
+
+
+def get_project_workflows(session, project, workflow_name=None) -> list[ProjectWorkflow]:
+    '''
+    Return list of workflows associated with a project, optionally filter on workflow name
+    '''
+    stmt = (
+        select(ProjectWorkflow)
+        .where(ProjectWorkflow.project_id == project.project_id)
+        .options(selectinload(ProjectWorkflow.versions))  # type: ignore[arg-type]
+    )
+    if workflow_name:
+        stmt = stmt.where(ProjectWorkflow.name == workflow_name)
+
+    return session.exec(stmt).all()
+
+
+def get_project_of_workflow(session: Session, workflow: ProjectWorkflow) -> Project:
+    ''' Return the Project a workflow belongs to '''
+    return session.exec(
+        select(Project).where(Project.project_id == workflow.project_id)
+    ).one()
+
+
+def _raise_if_workflow_name_taken(session: Session, project_id: str, name: str) -> None:
+    taken = session.exec(
+        select(ProjectWorkflow.id).where(
+            ProjectWorkflow.project_id == project_id,
+            ProjectWorkflow.name == name,
+        )
+    ).first()
+    if taken is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Project {project_id} already has a workflow named '{name}'.",
+        )
+
+
+def _commit_new_workflow(session: Session, project_id: str, name: str) -> None:
+    """
+    Commit, translating the (project_id, name) unique constraint into a 409.
+
+    The pre-check in _raise_if_workflow_name_taken can race with another
+    request; the constraint is the one that actually holds.
+    """
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Project {project_id} already has a workflow named '{name}'.",
+        ) from exc
+
+
+_GZIP_MAGIC = b"\x1f\x8b"
+# Local file headers, plus the empty and spanned archive signatures.
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+# Largest workflow definition accepted, both as uploaded and once decompressed.
+# Guards against zip and gzip bombs in content fetched from a URI.
+_MAX_WORKFLOW_BYTES = 10 * 1024 * 1024
+
+
+def _bad_workflow(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
+def _read_limited(stream, what: str) -> bytes:
+    """ Read at most _MAX_WORKFLOW_BYTES from stream; 400 if there is more """
+    data = stream.read(_MAX_WORKFLOW_BYTES + 1)
+    if len(data) > _MAX_WORKFLOW_BYTES:
+        raise _bad_workflow(
+            f"Workflow definition from {what} exceeds {_MAX_WORKFLOW_BYTES} bytes"
+        )
+    return data
+
+
+def _gzipped_definition(raw: bytes) -> bytes:
+    """
+    Return a workflow definition as gzip bytes, whatever form `raw` arrived in:
+
+    - gzip data is checked to decompress and then kept as it is;
+    - a zip archive must hold exactly one file, which is unpacked and compressed;
+    - anything else is treated as plain workflow text and compressed.
+    """
+    if raw.startswith(_GZIP_MAGIC):
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+                _read_limited(gz, "gzip data")
+        except (OSError, EOFError, zlib.error) as exc:
+            raise _bad_workflow("Workflow definition is not valid gzip data") from exc
+        return raw
+
+    if raw.startswith(_ZIP_MAGICS):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                files = [info for info in zf.infolist() if not info.is_dir()]
+                if len(files) != 1:
+                    raise _bad_workflow(
+                        "Zip archive must contain exactly one workflow file, "
+                        f"found {len(files)}"
+                    )
+                with zf.open(files[0]) as member:
+                    text = _read_limited(member, "zip archive")
+        except zipfile.BadZipFile as exc:
+            raise _bad_workflow("Workflow definition is not a valid zip archive") from exc
+        return gzip.compress(text)
+
+    return gzip.compress(_read_limited(io.BytesIO(raw), "plain text"))
+
+
+def _read_workflow_body(workflow: WorkflowDefinitionInput) -> bytes:
+    '''
+    Return the gzipped workflow definition, from the inline body or from
+    definition_uri. Raises 400 if neither is given or the content is unusable.
+    '''
+    if workflow.body:
+        return _gzipped_definition(_read_limited(io.BytesIO(workflow.body), "body"))
+    if workflow.definition_uri:
+        # Read the workflow definition using smart_open
+        with smart_open(workflow.definition_uri, 'rb') as f:
+            raw = _read_limited(f, "definition_uri")
+        return _gzipped_definition(raw)
+
+    raise _bad_workflow("No workflow body or definition_uri provided")
+
+
+def create_project_workflow(
+    session: Session, project: Project, workflow: ProjectWorkflowCreate, created_by: str,
+) -> ProjectWorkflow:
+    '''
+    Create a workflow in a project along with its first version (version 1).
+
+    The body is read before anything is written, and the workflow and version
+    are committed together, so a failed read leaves no workflow behind.
+    '''
+    _raise_if_workflow_name_taken(session, project.project_id, workflow.name)
+    # Check duplicate keys here: the unique constraints would otherwise fail at
+    # commit and be reported as a duplicate workflow name.
+    check_duplicate_attribute_keys(workflow.attributes or [], "workflow attributes")
+    check_duplicate_attribute_keys(
+        workflow.version_attributes or [], "workflow version attributes",
+    )
+    compressed_body = _read_workflow_body(workflow)
+
+    new_workflow = ProjectWorkflow(
+        project_id=project.project_id,
+        name=workflow.name,
+        created_by=created_by,
+    )
+    session.add(new_workflow)
+    for attr in workflow.attributes or []:
+        session.add(WorkflowAttribute(
+            workflow_id=new_workflow.id, key=attr.key, value=attr.value,
+        ))
+
+    # definition_uri is a NOT NULL source reference; an inline body has none,
+    # so it is stored as an empty string.
+    new_version = WorkflowVersion(
+        workflow_id=new_workflow.id,
+        version=1,
+        definition_uri=workflow.definition_uri or "",
+        body=compressed_body,
+        inputs=workflow.inputs,
+        outputs=workflow.outputs,
+        created_by=created_by,
+    )
+    session.add(new_version)
+    for attr in workflow.version_attributes or []:
+        session.add(WorkflowVersionAttribute(
+            workflowversion_id=new_version.id, key=attr.key, value=attr.value,
+        ))
+
+    _commit_new_workflow(session, project.project_id, workflow.name)
+    session.refresh(new_workflow)
+    session.refresh(new_version)
+
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    new_version.external_engine_workflow_id = post_workflow_to_lambda(new_version)
+    session.add(new_version)
+    session.commit()
+
+    return new_workflow
+
+
+def create_project_workflow_version(
+    session: Session,
+    workflow: ProjectWorkflow,
+    data: WorkflowDefinitionInput,
+    created_by: str,
+) -> WorkflowVersion:
+    '''
+    Add a version to an existing workflow, numbered one above its latest version.
+
+    The body is read before anything is written. The version and its attributes
+    are committed together. The unique (workflow_id, version) constraint rejects
+    a concurrent request that picked the same number, which is reported as 409.
+    '''
+    check_duplicate_attribute_keys(data.version_attributes or [], "workflow version attributes")
+    compressed_body = _read_workflow_body(data)
+
+    latest = session.exec(
+        select(func.max(WorkflowVersion.version)).where(
+            WorkflowVersion.workflow_id == workflow.id
+        )
+    ).one()
+    first_version = session.exec(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == workflow.id,
+            WorkflowVersion.version == 1
+        )
+    ).one()
+    new_version = WorkflowVersion(
+        workflow_id=workflow.id,
+        version=(latest or 0) + 1,
+        definition_uri=data.definition_uri or "",
+        body=compressed_body,
+        inputs=data.inputs,
+        outputs=data.outputs,
+        created_by=created_by,
+    )
+    session.add(new_version)
+    for attr in data.version_attributes or []:
+        session.add(WorkflowVersionAttribute(
+            workflowversion_id=new_version.id, key=attr.key, value=attr.value,
+        ))
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Workflow {workflow.id} got a new version at the same time; retry.",
+        ) from exc
+    session.refresh(new_version)
+
+    # Call Lambda fn to deploy a new version of workflow and store the deployment id
+    new_version.external_engine_workflow_id = post_workflow_to_lambda(
+        new_version, first_version.external_engine_workflow_id
+    )
+    session.add(new_version)
+    session.commit()
+
+    return new_version
+
+
+def get_workflow_version(
+    session: Session,
+    source: ProjectWorkflow,
+    version: int | None = None,
+    alias: str | None = None,
+) -> WorkflowVersion:
+    '''
+    Return the version of `source` named by `alias` or `version`, or its latest
+    version when neither is given. Raises 404 if there is no such version.
+    '''
+    if alias is not None:
+        found = session.exec(
+            select(WorkflowVersion)
+            .join(
+                WorkflowVersionAlias,
+                WorkflowVersionAlias.workflow_version_id == WorkflowVersion.id,
+            )
+            .where(
+                WorkflowVersionAlias.workflow_id == source.id,
+                WorkflowVersionAlias.alias == alias,
+            )
+        ).first()
+        detail = f"Workflow {source.id} has no alias '{alias}'."
+    elif version is not None:
+        found = session.exec(
+            select(WorkflowVersion).where(
+                WorkflowVersion.workflow_id == source.id,
+                WorkflowVersion.version == version,
+            )
+        ).first()
+        detail = f"Workflow {source.id} has no version {version}."
+    else:
+        found = session.exec(
+            select(WorkflowVersion)
+            .where(WorkflowVersion.workflow_id == source.id)
+            .order_by(WorkflowVersion.version.desc())
+        ).first()
+        detail = f"Workflow {source.id} has no versions."
+
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+    return found
+
+
+def _copy_version(
+    session: Session, workflow: ProjectWorkflow, version: WorkflowVersion, created_by: str,
+) -> WorkflowVersion:
+    '''
+    Add a copy of `version` (its body, metadata and version attributes) to
+    `workflow`, keeping the source version number. The copy's content_hash is
+    checked against its body on construction, which also verifies the copy.
+    '''
+    copied = WorkflowVersion(
+        workflow_id=workflow.id,
+        version=version.version,
+        definition_uri=version.definition_uri,
+        body=version.body,
+        compression=version.compression,
+        content_hash=version.content_hash,
+        inputs=version.inputs,
+        outputs=version.outputs,
+        created_by=created_by,
+    )
+    session.add(copied)
+    session.flush()
+    for attr in version.attributes or []:
+        session.add(WorkflowVersionAttribute(
+            workflowversion_id=copied.id, key=attr.key, value=attr.value,
+        ))
+    return copied
+
+
+def _mirror_aliases(
+    session: Session,
+    workflow: ProjectWorkflow,
+    source: ProjectWorkflow,
+    source_version: WorkflowVersion,
+    copied: WorkflowVersion,
+    created_by: str,
+) -> None:
+    '''
+    Point the copy's aliases at `copied` for every source alias that points at
+    `source_version`. An alias the copy already has is moved; otherwise it is created.
+    '''
+    for alias in source.aliases or []:
+        if alias.workflow_version_id != source_version.id:
+            continue
+        existing = session.exec(
+            select(WorkflowVersionAlias).where(
+                WorkflowVersionAlias.workflow_id == workflow.id,
+                WorkflowVersionAlias.alias == alias.alias,
+            )
+        ).first()
+        if existing is not None:
+            existing.workflow_version_id = copied.id
+        else:
+            session.add(WorkflowVersionAlias(
+                workflow_id=workflow.id,
+                workflow_version_id=copied.id,
+                alias=alias.alias,
+                created_by=created_by,
+            ))
+
+
+def _update_copy_in_place(
+    session: Session,
+    copy: ProjectWorkflow,
+    source: ProjectWorkflow,
+    version: WorkflowVersion,
+    created_by: str,
+) -> ProjectWorkflow:
+    '''
+    Add `version` to an existing copy of `source`. Copying a version the copy
+    already has with the same content changes nothing. A version number the copy
+    already uses for different content is a conflict.
+    '''
+    existing_version = session.exec(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == copy.id,
+            WorkflowVersion.version == version.version,
+        )
+    ).first()
+    if existing_version is not None:
+        if existing_version.content_hash != version.content_hash:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Workflow '{copy.name}' already has version {version.version} "
+                       "with different content.",
+            )
+        copied = existing_version
+    else:
+        copied = _copy_version(session, copy, version, created_by)
+
+    _mirror_aliases(session, copy, source, version, copied, created_by)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Workflow '{copy.name}' changed at the same time; retry.",
+        ) from exc
+    session.refresh(copy)
+    return copy
+
+
+def copy_project_workflow(
+    session: Session,
+    source: ProjectWorkflow,
+    target: Project,
+    version: WorkflowVersion,
+    created_by: str,
+    name: str | None = None,
+) -> ProjectWorkflow:
+    '''
+    Copy one version of `source` (a version of `source`, passed in as `version`)
+    into the target project.
+
+    If the target already has a workflow with the name and it was copied from
+    `source`, the version is added to that workflow in place. Otherwise a new
+    workflow is created with the source's attributes and this version. Either
+    way, the source's aliases that point at this version are carried over.
+    Provenance (created_by, created_at) is set to the copy, not the source.
+    '''
+    new_name = name or source.name
+
+    existing = session.exec(
+        select(ProjectWorkflow).where(
+            ProjectWorkflow.project_id == target.project_id,
+            ProjectWorkflow.name == new_name,
+        )
+    ).first()
+    if existing is not None:
+        if existing.copied_from_workflow_id != source.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Project {target.project_id} already has a workflow named '{new_name}'.",
+            )
+        return _update_copy_in_place(session, existing, source, version, created_by)
+
+    workflow = ProjectWorkflow(
+        project_id=target.project_id,
+        name=new_name,
+        created_by=created_by,
+        copied_from_workflow_id=source.id,
+    )
+    session.add(workflow)
+    session.flush()
+
+    for attr in source.attributes or []:
+        session.add(WorkflowAttribute(
+            workflow_id=workflow.id, key=attr.key, value=attr.value,
+        ))
+
+    copied = _copy_version(session, workflow, version, created_by)
+    _mirror_aliases(session, workflow, source, version, copied, created_by)
+
+    _commit_new_workflow(session, target.project_id, new_name)
+    session.refresh(workflow)
+
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    copied.external_engine_workflow_id = post_workflow_to_lambda(copied)
+    session.add(copied)
+    session.commit()
+
+    return workflow

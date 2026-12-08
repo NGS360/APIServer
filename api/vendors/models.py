@@ -4,7 +4,6 @@ Models for the Vendors API
 
 import uuid
 from sqlmodel import SQLModel, Field
-from pydantic import ConfigDict
 
 
 class Vendor(SQLModel, table=True):
@@ -17,7 +16,7 @@ class Vendor(SQLModel, table=True):
     description: str = Field(max_length=100)
     bucket: str | None = Field(default=None, max_length=100)
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 class VendorCreate(SQLModel):
