@@ -378,6 +378,21 @@ class WorkflowVersionPublic(SQLModel):
     created_at: datetime
     created_by: str
 
+    @classmethod
+    def from_workflowversion(cls, workflow: "WorkflowVersion") -> "WorkflowVersionPublic":
+        return cls(
+            id=workflow.id,
+            workflow_id=workflow.workflow_id,
+            version=workflow.version,
+            definition_uri=workflow.definition_uri,
+            compression=workflow.compression,
+            content_hash=workflow.content_hash,
+            inputs=workflow.inputs,
+            outputs=workflow.outputs,
+            created_at=workflow.created_at,
+            created_by=workflow.created_by,
+        )
+
 
 class ProjectWorkflowPublic(SQLModel):
     """

@@ -34,7 +34,7 @@ def _invoke_lambda(lambda_fn: str, payload: dict, read_timeout: int) -> dict:
 
 def post_workflow_to_lambda(
     workflow: WorkflowVersion,
-    previous_version_external_id: str | None = None
+    first_version: str | None = None
 ) -> str | None:
     '''
     This method posts the workflow to the lambda fn,
@@ -59,18 +59,15 @@ def post_workflow_to_lambda(
         "body": workflow.body,
         "content_hash": workflow.content_hash,
         "id": str(workflow.workflow.id),
+        "version_number": workflow.version,
     }
 
-    if previous_version_external_id is None:
-        payload = {
-            "action": "create_workflow",
-            "name": workflow.workflow.name,
-        }
+    if first_version is None:
+        payload["action"] = "create_workflow"
+        payload["name"] = workflow.workflow.name
     else:
-        payload = {
-            "action": "create_workflow_version",
-            "external_workflow_id": previous_version_external_id,
-        }
+        payload["action"] = "create_workflow_version"
+        payload["external_workflow_id"] = first_version
 
     response = _invoke_lambda(lambda_fn, payload, lambda_read_timeout)
     return response['arn']

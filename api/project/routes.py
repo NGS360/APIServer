@@ -877,9 +877,10 @@ def create_workflow_version(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Workflow {workflow_id} not found in project {project.project_id}.",
         )
-    return services.create_project_workflow_version(
+    workflow_version = services.create_project_workflow_version(
         session, workflow, version_in, created_by=current_user.username,
     )
+    return WorkflowVersionPublic.from_workflowversion(workflow_version)
 
 
 @router.post(

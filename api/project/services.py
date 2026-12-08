@@ -1498,10 +1498,10 @@ def create_project_workflow_version(
             WorkflowVersion.workflow_id == workflow.id
         )
     ).one()
-    latest_version = session.exec(
+    first_version = session.exec(
         select(WorkflowVersion).where(
             WorkflowVersion.workflow_id == workflow.id,
-            WorkflowVersion.version == latest
+            WorkflowVersion.version == 1
         )
     ).one()
     new_version = WorkflowVersion(
@@ -1528,9 +1528,9 @@ def create_project_workflow_version(
         ) from exc
     session.refresh(new_version)
 
-    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    # Call Lambda fn to deploy a new version of workflow and store the deployment id
     new_version.external_engine_workflow_id = post_workflow_to_lambda(
-        new_version, latest_version.external_engine_workflow_id
+        new_version, first_version.external_engine_workflow_id
     )
     session.add(new_version)
     session.commit()
@@ -1738,8 +1738,9 @@ def copy_project_workflow(
     _commit_new_workflow(session, target.project_id, new_name)
     session.refresh(workflow)
 
-    # TODO: Call Lambda fn to deploy v1 of workflow
-    external_engine_workflow_id = _post_workflow_to_lambda(new_workflow)
-    # TODO: Store the deployment id
+    # Call Lambda fn to deploy v1 of workflow and store the deployment id
+    copied.external_engine_workflow_id = post_workflow_to_lambda(copied)
+    session.add(copied)
+    session.commit()
 
     return workflow
