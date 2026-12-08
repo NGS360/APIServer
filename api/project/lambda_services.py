@@ -53,6 +53,7 @@ def post_workflow_to_lambda(
     # Construct lambda package
     tags = {tag.key: tag.value for tag in (workflow.attributes or [])}
     tags["ngs360_env"] = get_settings().ENVIRONMENT
+    tags["ngs360_project_id"] = workflow.workflow.project_id
 
     payload = {
         "source": "ngs360",
@@ -66,7 +67,6 @@ def post_workflow_to_lambda(
     if first_version is None:
         payload["action"] = "create_workflow"
         payload["name"] = workflow.workflow.name
-        payload["ngs360.project_id"] = workflow.workflow.project_id
     else:
         payload["action"] = "create_workflow_version"
         payload["external_workflow_id"] = first_version
