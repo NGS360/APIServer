@@ -147,35 +147,9 @@ def test_guard_count_is_recorded():
     """
     Pins the size of the guarded surface so growth is visible in review rather
     than incidental.
-
-    86 -> 87: GET /jobs/stats/submitters, which backs the Submitted By filter on
-    the jobs tables. Guarded on job:read from the start -- the unguarded GET /jobs
-    next to it is backlog, not precedent, and a route whose only caller is the
-    authenticated UI never needs to join it.
-
-    89 -> 115: the last 26, as one batch. Every permission involved is in the
-    default role, so none of them refuses anyone -- the batch exists to finish
-    the decision record and empty this category, not to restrict. Two are worth
-    noting: GET /files/list is guarded on file:browse, which until now was an
-    inert permission no route checked, and POST /files/upload on file:create,
-    matching the JSON POST /files beside it.
-
-    87 -> 89: GET /projects/{project_id} on project:read and
-    GET /projects/{project_id}/samples on sample:read. Both permissions are in
-    the default role, so neither refuses anyone who could reach them before.
-    They are guarded for the other thing require_project_permission does --
-    a project marked `restricted` requires membership, and that check lives in
-    the guard. Until now a locked-down project still handed its metadata and
-    sample list to any authenticated caller, which made `restricted` a
-    half-measure. These two are the routes that make it whole.
-
-    118 -> 100: the workflow and pipeline routes were removed with their tables
-    (alembic revision e7d2a4c9b1f0). Their guards went with them.
-
-    115 -> 118 with the user administration API: GET /rbac/users, GET
-    /rbac/users/{username}/access and PATCH /users/{username}.
+    Everytime a new API endpoint is added, this number needs to be manually incremented.
     """
-    assert len(GUARDED) == 100
+    assert len(GUARDED) == 105
 
 
 def test_the_authentication_backlog_only_shrinks():

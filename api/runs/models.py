@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, date, timezone
 from enum import Enum
 from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
-from pydantic import ConfigDict, field_validator, BaseModel, model_validator
+from pydantic import field_validator, BaseModel, model_validator
 
 from api.jobs.models import AwsBatchConfig
 
@@ -71,7 +71,7 @@ class SequencingRun(SQLModel, table=True):
     # Relationships
     qcrecords: List["QCRecord"] = Relationship(back_populates="sequencing_run")
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
     def to_dict(self):
         ''' Returns a dictionary representation of the object '''
@@ -103,7 +103,7 @@ class SequencingRunCreate(SQLModel):
     status: RunStatus | None = None
     run_time: str | None = None
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
     @field_validator('run_time', mode='before')
     @classmethod
@@ -130,7 +130,7 @@ class SequencingRunCreate(SQLModel):
 class SequencingRunUpdateRequest(SQLModel):
     run_status: RunStatus
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
 
 class SequencingRunPublic(SQLModel):

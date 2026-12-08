@@ -331,6 +331,26 @@ class Settings(BaseSettings):
         """Get AWS Region from env or secrets (defaults to us-east-1)"""
         return self._get_config_value("AWS_REGION", default="us-east-1")
 
+    @computed_field
+    @property
+    def LAMBDA_WORKFLOW_ARN(self) -> str | None:
+        """Lambda function arn/name used to register a workflow on compute platforms."""
+        return self._get_config_value("LAMBDA_WORKFLOW_ARN")
+
+    @computed_field
+    @property
+    def LAMBDA_WORKFLOW_READ_TIMEOUT(self) -> int:
+        """Seconds to wait for the Lambda fn to respond.
+
+        Must exceed how long the Lambda actually takes. Giving up early does
+        not cancel it -- it just discards the response.
+        """
+        return int(
+            self._get_config_value(
+                "LAMBDA_WORKFLOW_READ_TIMEOUT", default="300",
+            )
+        )
+
     # Options are from api.files.models.StorageBackend
     STORAGE_BACKEND: str = os.getenv("STORAGE_BACKEND", "s3")
     STORAGE_ROOT_PATH: str = os.getenv("STORAGE_URI", "s3://my-storage-bucket")
