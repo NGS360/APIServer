@@ -45,7 +45,7 @@ from api.rbac.permissions import CATALOG, Permission
 from api.rbac.resolver import AuthzContext, global_role_names
 from core.deps import SessionDep
 
-router = APIRouter(prefix="/rbac", tags=["RBAC Endpoints"])
+router = APIRouter(prefix="/rbac", tags=["Role-Based Access Controls Endpoints"])
 
 
 def _role_public(session: SessionDep, role: Role) -> RolePublic:
