@@ -1,6 +1,7 @@
 '''
 Service functions to support registering a workflow with a platform
 '''
+import gzip
 import json
 import boto3
 from botocore.config import Config
@@ -56,7 +57,7 @@ def post_workflow_to_lambda(
     payload = {
         "source": "ngs360",
         "tags": tags,
-        "body": workflow.body,
+        "body": gzip.decompress(workflow.body).decode("utf-8"),
         "content_hash": workflow.content_hash,
         "id": str(workflow.workflow.id),
         "version_number": workflow.version,
