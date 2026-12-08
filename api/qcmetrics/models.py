@@ -221,7 +221,7 @@ class QCRecord(SQLModel, table=True):
         ),
     )
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
 
 # ============================================================================
@@ -384,4 +384,4 @@ class QCRecordSearchRequest(SQLModel):
     per_page: int = 100
     latest: bool = True  # Return only newest version per scope (project or run)
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}

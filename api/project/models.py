@@ -11,7 +11,7 @@ from sqlalchemy import ForeignKeyConstraint
 from sqlalchemy.dialects import mysql
 from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
 from typing import List
-from pydantic import ConfigDict, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from api.rbac.permissions import Permission
 from api.runs.models import SequencingRunPublic
@@ -69,14 +69,12 @@ class Project(SQLModel, table=True):
     samples: List["Sample"] = Relationship(back_populates="project")
     qcrecords: List["QCRecord"] = Relationship(back_populates="project")
 
-    model_config = ConfigDict(from_attributes=True)
-
 
 class ProjectCreate(SQLModel):
     name: str
     attributes: List[Attribute] | None = None
     restricted: bool = False
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
 
 class ProjectUpdate(SQLModel):

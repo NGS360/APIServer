@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import List, TYPE_CHECKING
 from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
-from pydantic import ConfigDict, field_validator
+from pydantic import field_validator
 
 from core.models import Attribute
 
@@ -37,7 +37,7 @@ class Sample(SQLModel, table=True):
     project: "Project" = Relationship(back_populates="samples")
     file_samples: List["FileSample"] | None = Relationship(back_populates="sample")
 
-    model_config = ConfigDict(from_attributes=True)
+    model_config = {"from_attributes": True}
 
     __table_args__ = (UniqueConstraint("sample_id", "project_id"),)
 
@@ -59,7 +59,7 @@ class SampleCreate(SQLModel):
     attributes: List[Attribute] | None = None
     run_id: str | None = None
     files: List[SampleFileInput] | None = None
-    model_config = ConfigDict(extra="forbid")
+    model_config = {"extra": "forbid"}
 
 
 class SamplePublic(SQLModel):
