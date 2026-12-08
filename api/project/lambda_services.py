@@ -5,7 +5,6 @@ import gzip
 import json
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
 
 from core.config import get_settings
 from api.project.models import WorkflowVersion
