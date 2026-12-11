@@ -59,7 +59,9 @@ class SequencingRun(SQLModel, table=True):
     machine_id: str = Field(max_length=25)
     # For ONT, this could be non-numeric,  For Illumina, this is a number.
     run_number: str = Field(max_length=50)
-    flowcell_id: str = Field(max_length=25)
+    # Wide enough for instruments that report more than one flow cell in
+    # RunInfo.xml's single <Flowcell> element, joined by an underscore.
+    flowcell_id: str = Field(max_length=255)
     experiment_name: str | None = Field(default=None, max_length=255)
     run_folder_uri: str | None = Field(default=None, max_length=255)
     status: RunStatus | None = Field(default=None)
@@ -93,13 +95,16 @@ class SequencingRun(SQLModel, table=True):
 
 
 class SequencingRunCreate(SQLModel):
-    run_id: str
+    # The length limits mirror the SequencingRun columns, so a value the
+    # database would reject is refused here with a 422 naming the field rather
+    # than surfacing as an unhandled error on insert.
+    run_id: str = Field(max_length=255)
     run_date: date
-    machine_id: str
-    run_number: str
-    flowcell_id: str
-    experiment_name: str | None = None
-    run_folder_uri: str | None = None
+    machine_id: str = Field(max_length=25)
+    run_number: str = Field(max_length=50)
+    flowcell_id: str = Field(max_length=255)
+    experiment_name: str | None = Field(default=None, max_length=255)
+    run_folder_uri: str | None = Field(default=None, max_length=255)
     status: RunStatus | None = None
     run_time: str | None = None
 
