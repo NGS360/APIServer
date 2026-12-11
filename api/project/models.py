@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import uuid
-from sqlalchemy import JSON, Column, LargeBinary
+from sqlalchemy import JSON, Column, LargeBinary, Text
 from sqlalchemy.dialects import mysql
 from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
 from typing import List
@@ -250,6 +250,23 @@ class WorkflowVersion(SQLModel, table=True):
     )
 
 
+class ProjectWorkflowAttribute(SQLModel, table=True):
+    """ Attribute of a workflow (a ProjectWorkflow). Applies to all of its versions. """
+    __table_args__ = (
+        UniqueConstraint(
+            "projectworkflow_id", "key", name="uq_project_workflow_attribute_key",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    projectworkflow_id: uuid.UUID = Field(foreign_key="projectworkflow.id")
+    key: str
+    value: str
+
+    # Relationships
+    projectworkflow: "ProjectWorkflow" = Relationship(back_populates="attributes")
+
+
 class ProjectWorkflow(SQLModel, table=True):
     """
     A workflow in a project: either a reference, or a copy of one.
@@ -266,6 +283,8 @@ class ProjectWorkflow(SQLModel, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     project_id: str = Field(foreign_key="project.project_id")
     name: str
+    # Free text describing the workflow. Null when not given.
+    description: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     created_by: str = Field(foreign_key="users.username")
@@ -281,6 +300,9 @@ class ProjectWorkflow(SQLModel, table=True):
     versions: List["WorkflowVersion"] | None = Relationship(
         back_populates="workflow",
         sa_relationship_kwargs={"order_by": "WorkflowVersion.version"},
+    )
+    attributes: List["ProjectWorkflowAttribute"] | None = Relationship(
+        back_populates="projectworkflow",
     )
 
 
@@ -311,9 +333,17 @@ class WorkflowDefinitionInput(SQLModel):
         return self
 
 
+class ProjectWorkflowAttributeCreate(SQLModel):
+    """ Attribute supplied on a workflow create request """
+    key: str = Field(min_length=1)
+    value: str
+
+
 class ProjectWorkflowCreate(WorkflowDefinitionInput):
     """Request body for POST /projects/{project_id}/workflows. Rejects unknown fields."""
     name: str = Field(min_length=1, max_length=255)
+    description: str | None = None
+    attributes: List[ProjectWorkflowAttributeCreate] | None = None
 
     model_config = {"extra": "forbid"}
 
@@ -356,6 +386,11 @@ class WorkflowVersionPublic(SQLModel):
         )
 
 
+class ProjectWorkflowAttributePublic(SQLModel):
+    key: str
+    value: str
+
+
 class ProjectWorkflowPublic(SQLModel):
     """
     A workflow as returned by the API, with its versions (oldest first).
@@ -368,7 +403,9 @@ class ProjectWorkflowPublic(SQLModel):
     name: str
     created_at: datetime
     created_by: str
+    description: str | None = None
     source_workflow_id: uuid.UUID | None = None
+    attributes: list[ProjectWorkflowAttributePublic] = []
     versions: list[WorkflowVersionPublic] = []
 
     @classmethod
@@ -378,9 +415,14 @@ class ProjectWorkflowPublic(SQLModel):
             id=workflow.id,
             project_id=workflow.project_id,
             name=workflow.name,
+            description=workflow.description,
             created_at=workflow.created_at,
             created_by=workflow.created_by,
             source_workflow_id=workflow.source_workflow_id,
+            attributes=[
+                ProjectWorkflowAttributePublic(key=a.key, value=a.value)
+                for a in sorted(workflow.attributes or [], key=lambda a: a.key)
+            ],
             versions=[
                 WorkflowVersionPublic.model_validate(v, from_attributes=True)
                 for v in versions

@@ -288,6 +288,7 @@ erDiagram
     %% ==========================================
 
     ProjectWorkflow ||--o{ WorkflowVersion : "has versions"
+    ProjectWorkflow ||--o{ ProjectWorkflowAttribute : "has attributes"
     ProjectWorkflow |o--o{ ProjectWorkflow : "source of copies"
     WorkflowVersion ||--o{ WorkflowVersionAttribute : "has attributes"
     WorkflowVersion |o--o{ WorkflowVersion : "source of copies"
@@ -296,9 +297,17 @@ erDiagram
         uuid id PK
         string project_id FK
         string name
+        string description "nullable"
         uuid source_workflow_id FK "null unless a linked copy"
         datetime created_at
         string created_by FK
+    }
+
+    ProjectWorkflowAttribute {
+        uuid id PK
+        uuid projectworkflow_id FK
+        string key
+        string value
     }
 
     WorkflowVersion {
@@ -394,7 +403,8 @@ erDiagram
 ### Workflows & Platforms
 
 - **Platform**: Registered workflow execution platforms
-- **ProjectWorkflow**: A reference workflow or a project copy of one. Holds the name and the source link. Disconnecting clears the link
+- **ProjectWorkflow**: A reference workflow or a project copy of one. Holds the name, an optional description, and the source link. Disconnecting clears the link
+- **ProjectWorkflowAttribute**: Key-value attributes on a workflow. They apply to all its versions
 - **WorkflowVersion**: One immutable version, numbered from 1. A copy holds every version of its source, with the same numbers, and each copied version points at its source version. Holds the compressed definition, its content hash, and the engine id set on registration
 - **WorkflowVersionAttribute**: Key-value attributes on a version (used as engine tags)
 
@@ -432,6 +442,7 @@ erDiagram
 - **QCMetricSample**: `(qc_metric_id, sample_id)` - Prevents duplicate metric-sample associations
 - **SampleSequencingRun**: `(sample_id, sequencing_run_id)` - Prevents duplicate sample-run associations
 - **ProjectWorkflow**: `(project_id, name)` - One workflow per name per project
+- **ProjectWorkflowAttribute**: `(projectworkflow_id, key)` - One value per key per workflow
 - **WorkflowVersion**: `(workflow_id, version)` - One row per version number per workflow
 - **WorkflowVersionAttribute**: `(workflow_version_id, key)` - One value per key per version
 - **ProjectAttribute**: `(project_id, key)` - One value per key per project
@@ -468,7 +479,7 @@ Workflow execution tracking (runs) is handled by an external database via the GA
 
 ### Flexible Metadata
 Multiple tables use key-value pairs for extensible metadata:
-- ProjectAttribute, SampleAttribute, WorkflowVersionAttribute
+- ProjectAttribute, SampleAttribute, ProjectWorkflowAttribute, WorkflowVersionAttribute
 - QCRecordMetadata, QCMetricValue
 - FileTag
 

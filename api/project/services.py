@@ -42,6 +42,7 @@ from api.project.models import (
     ProjectPublic,
     ProjectsPublic,
     ProjectWorkflow,
+    ProjectWorkflowAttribute,
     ProjectWorkflowCreate,
     WorkflowDefinitionInput,
     WorkflowVersion,
@@ -1507,6 +1508,15 @@ def _add_version_attributes(
         ))
 
 
+def _add_workflow_attributes(
+    session: Session, workflow: ProjectWorkflow, attributes: list | None,
+) -> None:
+    for attr in attributes or []:
+        session.add(ProjectWorkflowAttribute(
+            projectworkflow_id=workflow.id, key=attr.key, value=attr.value,
+        ))
+
+
 def create_project_workflow(
     session: Session, project: Project, workflow: ProjectWorkflowCreate, created_by: str,
 ) -> ProjectWorkflow:
@@ -1520,11 +1530,13 @@ def create_project_workflow(
     check_duplicate_attribute_keys(
         workflow.version_attributes or [], "workflow version attributes",
     )
+    check_duplicate_attribute_keys(workflow.attributes or [], "workflow attributes")
     compressed_body = _read_workflow_body(workflow)
 
     new_workflow = ProjectWorkflow(
         project_id=project.project_id,
         name=workflow.name,
+        description=workflow.description,
         created_by=created_by,
     )
     new_version = WorkflowVersion(
@@ -1545,6 +1557,7 @@ def create_project_workflow(
     session.add(new_workflow)
     session.add(new_version)
     _add_version_attributes(session, new_version, workflow.version_attributes)
+    _add_workflow_attributes(session, new_workflow, workflow.attributes)
     _commit_or_conflict(
         session,
         f"Project {project.project_id} already has a workflow named '{workflow.name}'.",
@@ -1688,11 +1701,13 @@ def copy_project_workflow(
     workflow = ProjectWorkflow(
         project_id=target.project_id,
         name=new_name,
+        description=source.description,
         created_by=created_by,
         source_workflow_id=source.id,
     )
     session.add(workflow)
     session.flush()
+    _add_workflow_attributes(session, workflow, source.attributes or [])
 
     _copy_versions(
         session, workflow, _versions_of(session, source), created_by,

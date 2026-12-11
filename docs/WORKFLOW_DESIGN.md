@@ -41,12 +41,17 @@ One row per workflow, whether it is a reference or a project copy.
 | `id` | UUID. Stable for the life of the workflow. |
 | `project_id` | Owning project (FK to `project.project_id`). |
 | `name` | Unique within `project_id`. |
+| `description` | Optional free text. Null when not given. |
 | `source_workflow_id` | Null for a reference. For a copy, the reference it came from. Cleared only by an explicit disconnect, which makes the copy independent. |
 | `created_at`, `created_by` | |
 
 Constraint: unique `(project_id, name)`.
 
 A workflow has no pointer to a current version. Its latest version is the highest version number it holds.
+
+Workflow-level attributes are key/value pairs in `ProjectWorkflowAttribute` (table `projectworkflowattribute`). They apply to every version of the workflow.
+
+Constraint: unique `(projectworkflow_id, key)`, case-insensitive as today.
 
 ### `WorkflowVersion` (table `workflowversion`)
 
@@ -85,13 +90,13 @@ Every run records the version row id it ran, so later changes never affect it.
 
 | Operation | Effect |
 | --- | --- |
-| **Create** a reference | Creates `ProjectWorkflow` `R` and version 1. |
+| **Create** a reference | Creates `ProjectWorkflow` `R`, with its optional description and workflow attributes, and version 1. |
 | **Add a version** to a reference | Creates the next version of `R` (max + 1). That becomes `R`'s latest. `R.id` is unchanged. Returns 201. |
-| **Copy** into a project | Looks for a workflow in the target project with the same name as `R`, and decides by its source: (1) if it is linked to `R` (`source_workflow_id = R`), return it unchanged; no new workflow is created, and the response is 200. (2) If no workflow has that name, create `P` with `source_workflow_id = R` and copy every version of `R`, in order, with the same version numbers. Each copied version has `source_version_id` set to its source. The copy is all or nothing, and the response is 201. (3) If a workflow with that name exists but is not linked to `R` (another reference, a disconnected copy, or one created by hand), return 409. Nothing is copied or changed. |
+| **Copy** into a project | Looks for a workflow in the target project with the same name as `R`, and decides by its source: (1) if it is linked to `R` (`source_workflow_id = R`), return it unchanged; no new workflow is created, and the response is 200. (2) If no workflow has that name, create `P` with `source_workflow_id = R` and copy every version of `R`, in order, with the same version numbers. Each copied version has `source_version_id` set to its source. The copy is all or nothing, and the response is 201. The copy also takes the source's description and workflow attributes. (3) If a workflow with that name exists but is not linked to `R` (another reference, a disconnected copy, or one created by hand), return 409. Nothing is copied or changed. |
 | **Update** a project workflow | Requires `P.source_workflow_id` to be set. Copies each version of `P`'s source whose number is above `P`'s latest, in order. `P.id` and the link are unchanged. Can be repeated any number of times. If `P` is already at the source's latest, it's a no-op. |
 | **Disconnect** a project workflow | Sets `P.source_workflow_id` to null. `P` keeps all its versions and its id, but can no longer be updated from the reference. This is explicit and separate from update. |
 | **Submit** a run | The caller sends a version id: the NGS360 id of one version row. The caller never resolves versions. PAML gets this id from the working copy's latest version when it copies or looks up the workflow. The GA4GH WES service looks the id up in NGS360 (`GET /workflows/versions/{version_id}`), gets the version's engine id, and runs exactly that version. The run records the version row id. |
-| **Read** a workflow | Returns the workflow and its version list (metadata only). |
+| **Read** a workflow | Returns the workflow, its description and attributes, and its version list (metadata only). |
 | **Read** a version | Returns one version. |
 
 Versions are never edited or deleted. A new definition is always a new version.
@@ -158,6 +163,8 @@ GET    /workflows/versions/{version_id}                           one version by
 
 Copy body: `{ "source_workflow_id": ..., "name": optional }`. Unknown fields are rejected with 422.
 
+Create body: `name`, optional `description`, optional `attributes` (workflow-level), and the version fields (`body` or `definition_uri`, `version_attributes`, `inputs`, `outputs`). Unknown fields are rejected with 422.
+
 Access:
 
 - Project routes require `WORKFLOW_CREATE` on the project. Copy and update also require `PROJECT_READ` on the source project.
@@ -168,7 +175,7 @@ Access:
 ## Decisions
 
 1. **Who resolves the submitted id?** Decided: the caller never resolves a version. The caller submits a version-specific id, which is the id of the working copy's latest version at the time it looks the workflow up. NGS360 maps that version id to the engine id. This matches SevenBridges, where a task runs the app id it is given, including its revision. Because the id names one version, a run that reuses an earlier task can only match that same version.
-2. **Workflow-level attributes.** Decided: dropped. Attributes live only on versions. The Lambda reads version attributes only.
+2. **Workflow-level attributes.** Decided: kept, as `ProjectWorkflowAttribute`, with an optional description. They apply to every version and are copied to a copy. The Lambda still reads version attributes only (see open items).
 3. **Two copies of the same reference in one project.** Decided: not allowed. The copy rule returns the existing linked copy instead of making a second one. A disconnected copy keeps its name, so copying the same reference again returns 409 until that copy is renamed or removed. Renaming and removal are not yet designed.
 4. **Launcher name reuse (PAML).** Decided: the launcher looks up the workflow by name in the project first, and uses any workflow it finds, whatever its source. It copies only when the name is free. The copy endpoint still returns 409 for an explicit copy onto a clashing name.
 
@@ -195,6 +202,7 @@ These need testing against the execution engine before the design is final:
 - **WES service.** It must call `GET /workflows/versions/{version_id}` and run the returned engine id.
 - **MCP `ngs360` tools.** The `alias` parameter and the alias tools still need updating or removing.
 - **PAML.** `copy_workflow` and `submit_task` are changed on `bugfix/ngs360_submit_task`. Not yet committed.
+- **Workflow attributes and the engine.** The push script sends `owner: NGS360` as a workflow attribute. The Lambda reads version attributes only, so this does not reach the engine as a tag. Decide whether workflow attributes should be merged into the tags.
 - **Renaming and removing workflows** are not designed.
 - **Orphaned engine workflows** from a failed registration cannot be deleted from NGS360.
 
@@ -215,3 +223,4 @@ These need testing against the execution engine before the design is final:
 - Draft 13: a copy request returns 201 when it creates the copy, and 200 when it returns the project's existing linked copy.
 - Draft 14: the launcher (PAML) looks up the workflow by name first and uses any workflow it finds, whatever its source. It copies only when the name is free.
 - Draft 15: matched the design to the implementation. Table and field names now follow the code (`ProjectWorkflow`, `WorkflowVersion`, `WorkflowVersionAttribute`, `external_engine_workflow_id`). The lookup path is `/workflows/versions/{version_id}`. Documented the migration, the Lambda payload, engine registration failure behaviour, and access rules. Workflow-level attributes and the one-copy rule are marked decided. Migrations are no longer out of scope.
+- Draft 16: a workflow now has an optional description and workflow-level attributes (`ProjectWorkflowAttribute`). They are set on create, returned with the workflow, and copied to a copy. This reverses the Draft 15 decision to drop workflow-level attributes. The migration `fa9f8fa3a57e` was edited in place (not released): it adds `projectworkflow.description` and the `projectworkflowattribute` table.

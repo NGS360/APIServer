@@ -14,7 +14,9 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import select
 
-from api.project.models import Project, ProjectWorkflow, WorkflowVersion, WorkflowVersionAttribute
+from api.project.models import (
+    Project, ProjectWorkflow, ProjectWorkflowAttribute, WorkflowVersion, WorkflowVersionAttribute,
+)
 from api.rbac.models import GrantSource, ProjectMember, Role
 from api.auth.models import User
 
@@ -142,15 +144,49 @@ class TestCreate:
         assert len(engine_calls) == 1
         assert engine_calls[0]["first_engine_workflow_id"] is None
 
-    def test_workflow_level_attributes_are_rejected(self, session, client, engine_calls):
+    def test_description_and_workflow_attributes_are_stored_and_returned(
+        self, session, client, engine_calls,
+    ):
         project = make_project(session, "C002")
 
         response = client.post(
             CREATE_URL.format(project_id=project.project_id),
-            json={"name": "germline", "body": "v1", "attributes": [{"key": "a", "value": "b"}]},
+            json={
+                "name": "germline",
+                "body": "v1",
+                "description": "Germline calling",
+                "attributes": [{"key": "owner", "value": "NGS360"}],
+            },
         )
 
-        assert response.status_code == 422
+        assert response.status_code == 201, response.text
+        body = response.json()
+        assert body["description"] == "Germline calling"
+        assert body["attributes"] == [{"key": "owner", "value": "NGS360"}]
+        [stored] = workflows_in(session, project)
+        session.expire_all()
+        attrs = session.exec(
+            select(ProjectWorkflowAttribute).where(
+                ProjectWorkflowAttribute.projectworkflow_id == stored.id
+            )
+        ).all()
+        assert [(a.key, a.value) for a in attrs] == [("owner", "NGS360")]
+
+    def test_duplicate_workflow_attribute_keys_are_400_and_create_nothing(
+        self, session, client, engine_calls,
+    ):
+        project = make_project(session, "C005")
+
+        response = client.post(
+            CREATE_URL.format(project_id=project.project_id),
+            json={
+                "name": "germline",
+                "body": "v1",
+                "attributes": [{"key": "owner", "value": "a"}, {"key": "Owner", "value": "b"}],
+            },
+        )
+
+        assert response.status_code == 400
         assert workflows_in(session, project) == []
         assert engine_calls == []
 
@@ -242,6 +278,22 @@ class TestCopy:
         first_engine = f"engine-{copied[0].id}"
         assert engine_calls[1]["first_engine_workflow_id"] == first_engine
         assert engine_calls[2]["first_engine_workflow_id"] == first_engine
+
+    def test_a_copy_keeps_the_description_and_workflow_attributes(
+        self, session, client, engine_calls,
+    ):
+        ref_project = make_project(session, "K005")
+        target = make_project(session, "K006")
+        ref = client.post(
+            CREATE_URL.format(project_id=ref_project.project_id),
+            json={"name": "germline", "body": "v1", "description": "Germline calling",
+                  "attributes": [{"key": "owner", "value": "NGS360"}]},
+        ).json()
+
+        copy = copy_into(client, target, ref["id"]).json()
+
+        assert copy["description"] == "Germline calling"
+        assert copy["attributes"] == [{"key": "owner", "value": "NGS360"}]
 
     def test_a_copy_keeps_version_attributes(self, session, client, engine_calls):
         ref_project = make_project(session, "K003")
