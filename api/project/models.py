@@ -7,7 +7,6 @@ import gzip
 import hashlib
 import uuid
 from sqlalchemy import JSON, Column, LargeBinary
-from sqlalchemy import ForeignKeyConstraint
 from sqlalchemy.dialects import mysql
 from sqlmodel import SQLModel, Field, Relationship, UniqueConstraint
 from typing import List
@@ -156,76 +155,31 @@ class ProjectsPublic(SQLModel):
     has_prev: bool
 
 
-class WorkflowAttribute(SQLModel, table=True):
-    """ Attribute of a workflow """
-    __table_args__ = (
-        UniqueConstraint("workflow_id", "key", name="uq_workflow_attribute_key"),
-    )
-
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    workflow_id: uuid.UUID = Field(foreign_key="projectworkflow.id")
-    key: str
-    value: str
-
-    # Relationships
-    workflow: "ProjectWorkflow" = Relationship(back_populates="attributes")
-
-
 class WorkflowVersionAttribute(SQLModel, table=True):
-    """ Attribute of a specific version of a workflow """
+    """ Attribute of a specific version of a workflow. Lambda tags come from these. """
     __table_args__ = (
         UniqueConstraint(
-            "workflowversion_id", "key", name="uq_workflow_version_attribute_key",
+            "workflow_version_id", "key", name="uq_workflow_version_attribute_key",
         ),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    workflowversion_id: uuid.UUID = Field(foreign_key="workflowversion.id")
+    workflow_version_id: uuid.UUID = Field(foreign_key="workflowversion.id")
     key: str
     value: str
 
     # Relationships
-    workflowversion: "WorkflowVersion" = Relationship(back_populates="attributes")
-
-
-class WorkflowVersionAlias(SQLModel, table=True):
-    """ Named pointer to a specific version of a workflow (e.g. production, development). """
-    __table_args__ = (
-        UniqueConstraint("workflow_id", "alias", name="uq_workflow_alias"),
-        # The version must belong to the same workflow as the alias.
-        ForeignKeyConstraint(
-            ["workflow_id", "workflow_version_id"],
-            ["workflowversion.workflow_id", "workflowversion.id"],
-            name="fk_workflow_alias_version_same_workflow",
-        ),
-    )
-
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    workflow_id: uuid.UUID = Field(foreign_key="projectworkflow.id")
-    workflow_version_id: uuid.UUID
-    alias: str
-
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    created_by: str = Field(foreign_key="users.username")
-
-    updated_at: datetime | None = None
-    updated_by: str | None = Field(foreign_key="users.username", default=None)
-
-    # Relationships
-    workflow: "ProjectWorkflow" = Relationship(back_populates="aliases")
-    # Read-only: workflow_id/workflow_version_id are written by the columns, and the
-    # composite FK already overlaps the workflow relationship.
-    workflow_version: "WorkflowVersion" = Relationship(
-        sa_relationship_kwargs={"viewonly": True},
-    )
+    workflow_version: "WorkflowVersion" = Relationship(back_populates="attributes")
 
 
 class WorkflowVersion(SQLModel, table=True):
     """
-    Versioned definition of a workflow.
+    One immutable version of a workflow.
 
-    `version` is assigned by the service layer (max + 1 per workflow); the unique
-    constraint on (workflow_id, version) rejects a concurrent duplicate.
+    `version` starts at 1 and is assigned by the service layer (max + 1 per workflow);
+    the unique constraint on (workflow_id, version) rejects a concurrent duplicate.
+    A copy keeps the source's version number and points at the source version
+    through `source_version_id`.
 
     `body` is the authoritative copy of the workflow text, stored compressed.
     `compression` names the codec used; the default and currently only supported
@@ -250,15 +204,20 @@ class WorkflowVersion(SQLModel, table=True):
                 raise ValueError("content_hash does not match body")
             data["content_hash"] = computed
         super().__init__(**data)
+
     __table_args__ = (
         UniqueConstraint("workflow_id", "version", name="uq_workflow_version"),
-        # Target for the composite FK from WorkflowVersionAlias.
-        UniqueConstraint("workflow_id", "id", name="uq_workflow_version_workflow_id"),
     )
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     workflow_id: uuid.UUID = Field(foreign_key="projectworkflow.id")
-    version: int = Field(default=1)
+    version: int
+    # For a copy, the version this one was copied from. Null for a reference's own versions.
+    source_version_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="workflowversion.id",
+        ondelete="SET NULL",
+    )
 
     # Source reference only; may be overwritten, so `body` is the authoritative copy.
     definition_uri: str
@@ -280,22 +239,25 @@ class WorkflowVersion(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     created_by: str = Field(foreign_key="users.username")
 
+    # Id the execution engine assigned when this version was registered via the Lambda.
+    # Null if the Lambda is not configured or registration did not return an id.
+    external_engine_workflow_id: str | None = Field(default=None)
+
     # Relationships
     workflow: "ProjectWorkflow" = Relationship(back_populates="versions")
     attributes: List["WorkflowVersionAttribute"] | None = Relationship(
-        back_populates="workflowversion",
+        back_populates="workflow_version",
     )
-    # deployments: List["WorkflowDeployment"] | None = Relationship(
-    #   back_populates="workflowversion",
-    # )
-    # Id the execution engine assigned when the workflow was registered via the Lambda.
-    # Null if the Lambda is not configured or registration did not return an id.
-    external_engine_workflow_id: str | None = Field(default=None)
 
 
 class ProjectWorkflow(SQLModel, table=True):
     """
-    A workflow within a project.
+    A workflow in a project: either a reference, or a copy of one.
+
+    This row holds the workflow-level state (name, source link). Its versions are
+    WorkflowVersion rows. The latest version is the highest version number.
+    `source_workflow_id` is null for a reference, and for a copy that has been
+    disconnected from its reference.
     """
     __table_args__ = (
         UniqueConstraint("project_id", "name", name="uq_project_workflow_name"),
@@ -308,22 +270,18 @@ class ProjectWorkflow(SQLModel, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     created_by: str = Field(foreign_key="users.username")
 
-    # Relationships
-    # The source workflow this one was copied from. Nulled if that source is deleted.
-    copied_from_workflow_id: uuid.UUID | None = Field(
+    # The reference this workflow is a copy of. Cleared by an explicit disconnect.
+    source_workflow_id: uuid.UUID | None = Field(
         default=None,
         foreign_key="projectworkflow.id",
         ondelete="SET NULL",
     )
-    attributes: List["WorkflowAttribute"] | None = Relationship(back_populates="workflow")
-    versions: List["WorkflowVersion"] | None = Relationship(back_populates="workflow")
-    aliases: List["WorkflowVersionAlias"] | None = Relationship(back_populates="workflow")
 
-
-class WorkflowAttributeCreate(SQLModel):
-    """ Attribute supplied on a workflow create request (no ids; the service sets them) """
-    key: str = Field(min_length=1)
-    value: str
+    # Relationships
+    versions: List["WorkflowVersion"] | None = Relationship(
+        back_populates="workflow",
+        sa_relationship_kwargs={"order_by": "WorkflowVersion.version"},
+    )
 
 
 class WorkflowVersionAttributeCreate(SQLModel):
@@ -354,9 +312,10 @@ class WorkflowDefinitionInput(SQLModel):
 
 
 class ProjectWorkflowCreate(WorkflowDefinitionInput):
-    """Request body for POST /projects/{project_id}/workflows."""
+    """Request body for POST /projects/{project_id}/workflows. Rejects unknown fields."""
     name: str = Field(min_length=1, max_length=255)
-    attributes: List[WorkflowAttributeCreate] | None = None
+
+    model_config = {"extra": "forbid"}
 
 
 class ProjectWorkflowVersionCreate(WorkflowDefinitionInput):
@@ -368,27 +327,32 @@ class WorkflowVersionPublic(SQLModel):
     id: uuid.UUID
     workflow_id: uuid.UUID
     version: int
+    source_version_id: uuid.UUID | None
     definition_uri: str
     compression: str
     content_hash: str
+    # The execution engine's id for this version; what the WES service runs.
+    external_engine_workflow_id: str | None
     inputs: list[dict] | None
     outputs: list[dict] | None
     created_at: datetime
     created_by: str
 
     @classmethod
-    def from_workflowversion(cls, workflow: "WorkflowVersion") -> "WorkflowVersionPublic":
+    def from_workflowversion(cls, version: "WorkflowVersion") -> "WorkflowVersionPublic":
         return cls(
-            id=workflow.id,
-            workflow_id=workflow.workflow_id,
-            version=workflow.version,
-            definition_uri=workflow.definition_uri,
-            compression=workflow.compression,
-            content_hash=workflow.content_hash,
-            inputs=workflow.inputs,
-            outputs=workflow.outputs,
-            created_at=workflow.created_at,
-            created_by=workflow.created_by,
+            id=version.id,
+            workflow_id=version.workflow_id,
+            version=version.version,
+            source_version_id=version.source_version_id,
+            definition_uri=version.definition_uri,
+            compression=version.compression,
+            content_hash=version.content_hash,
+            external_engine_workflow_id=version.external_engine_workflow_id,
+            inputs=version.inputs,
+            outputs=version.outputs,
+            created_at=version.created_at,
+            created_by=version.created_by,
         )
 
 
@@ -404,7 +368,7 @@ class ProjectWorkflowPublic(SQLModel):
     name: str
     created_at: datetime
     created_by: str
-    copied_from_workflow_id: uuid.UUID | None = None
+    source_workflow_id: uuid.UUID | None = None
     versions: list[WorkflowVersionPublic] = []
 
     @classmethod
@@ -416,7 +380,7 @@ class ProjectWorkflowPublic(SQLModel):
             name=workflow.name,
             created_at=workflow.created_at,
             created_by=workflow.created_by,
-            copied_from_workflow_id=workflow.copied_from_workflow_id,
+            source_workflow_id=workflow.source_workflow_id,
             versions=[
                 WorkflowVersionPublic.model_validate(v, from_attributes=True)
                 for v in versions
@@ -428,11 +392,10 @@ class ProjectWorkflowCopy(SQLModel):
     """
     Request body for POST /projects/{project_id}/workflows/copy.
 
-    Copies one version of the source: the one named by `version` or `alias`
-    (not both), or its latest version if neither is given. `name` is the name
-    in the target project and defaults to the source's name.
+    Copies every version of the source workflow. `name` is the name in the target
+    project and defaults to the source's name. Rejects unknown fields.
     """
     source_workflow_id: uuid.UUID
-    version: int | None = None
-    alias: str | None = Field(default=None, min_length=1)
     name: str | None = Field(default=None, min_length=1, max_length=255)
+
+    model_config = {"extra": "forbid"}

@@ -172,12 +172,10 @@ erDiagram
     File ||--o{ FileProject : "belongs to project"
     File ||--o{ FileSequencingRun : "belongs to run"
     File ||--o{ FileQCRecord : "belongs to qcrecord"
-    File ||--o{ FilePipeline : "belongs to pipeline"
     
     Project ||--o{ FileProject : "has files"
     SequencingRun ||--o{ FileSequencingRun : "has files"
     QCRecord ||--o{ FileQCRecord : "has files"
-    Pipeline ||--o{ FilePipeline : "has files"
     
     File {
         uuid id PK
@@ -229,13 +227,6 @@ erDiagram
         uuid id PK
         uuid file_id FK
         uuid qcrecord_id FK
-        string role
-    }
-    
-    FilePipeline {
-        uuid id PK
-        uuid file_id FK
-        uuid pipeline_id FK
         string role
     }
     
@@ -295,92 +286,49 @@ erDiagram
     %% ==========================================
     %% Workflows & Platforms
     %% ==========================================
-    
-    Platform ||--o{ WorkflowDeployment : "hosts"
-    
+
+    ProjectWorkflow ||--o{ WorkflowVersion : "has versions"
+    ProjectWorkflow |o--o{ ProjectWorkflow : "source of copies"
+    WorkflowVersion ||--o{ WorkflowVersionAttribute : "has attributes"
+    WorkflowVersion |o--o{ WorkflowVersion : "source of copies"
+
+    ProjectWorkflow {
+        uuid id PK
+        string project_id FK
+        string name
+        uuid source_workflow_id FK "null unless a linked copy"
+        datetime created_at
+        string created_by FK
+    }
+
+    WorkflowVersion {
+        uuid id PK
+        uuid workflow_id FK
+        int version "starts at 1; a copy keeps the source number"
+        uuid source_version_id FK "null unless a copy"
+        string definition_uri
+        blob body "gzip-compressed definition"
+        string compression
+        string content_hash "SHA-256 of the uncompressed definition"
+        json inputs
+        json outputs
+        string external_engine_workflow_id "set on engine registration"
+        datetime created_at
+        string created_by FK
+    }
+
+    WorkflowVersionAttribute {
+        uuid id PK
+        uuid workflow_version_id FK
+        string key
+        string value
+    }
+
     Platform {
         uuid id PK
         string name UK
     }
-    
-    Workflow ||--o{ WorkflowAttribute : "has"
-    Workflow ||--o{ WorkflowVersion : "has versions"
-    Workflow ||--o{ WorkflowVersionAlias : "has aliases"
-    Workflow ||--o{ PipelineWorkflow : "member of"
-    WorkflowVersion ||--o{ WorkflowDeployment : "deployed on"
-    WorkflowVersionAlias }o--|| WorkflowVersion : "points to"
-    
-    Workflow {
-        uuid id PK
-        string name
-        datetime created_at
-        string created_by
-    }
-    
-    WorkflowAttribute {
-        uuid id PK
-        uuid workflow_id FK
-        string key
-        string value
-    }
-    
-    WorkflowVersion {
-        uuid id PK
-        uuid workflow_id FK
-        string version
-        string definition_uri
-        datetime created_at
-        string created_by
-    }
-    
-    WorkflowVersionAlias {
-        uuid id PK
-        uuid workflow_id FK
-        string alias
-        uuid workflow_version_id FK
-        datetime created_at
-        string created_by
-    }
-    
-    WorkflowDeployment {
-        uuid id PK
-        uuid workflow_version_id FK
-        string engine FK
-        string external_id
-        datetime created_at
-        string created_by
-    }
-    
-    %% ==========================================
-    %% Pipelines
-    %% ==========================================
-    
-    Pipeline ||--o{ PipelineAttribute : "has"
-    Pipeline ||--o{ PipelineWorkflow : "contains"
-    
-    Pipeline {
-        uuid id PK
-        string name
-        string version
-        datetime created_at
-        string created_by
-    }
-    
-    PipelineAttribute {
-        uuid id PK
-        uuid pipeline_id FK
-        string key
-        string value
-    }
-    
-    PipelineWorkflow {
-        uuid id PK
-        uuid pipeline_id FK
-        uuid workflow_id FK
-        datetime created_at
-        string created_by
-    }
-    
+
     %% ==========================================
     %% Batch Jobs
     %% ==========================================
@@ -434,7 +382,6 @@ erDiagram
 - **FileProject**: Junction table linking files to projects (with optional role)
 - **FileSequencingRun**: Junction table linking files to sequencing runs (with optional role)
 - **FileQCRecord**: Junction table linking files to QC records (with optional role)
-- **FilePipeline**: Junction table linking files to pipelines (with optional role)
 
 ### QC Metrics & Records
 
@@ -446,12 +393,10 @@ erDiagram
 
 ### Workflows & Platforms
 
-- **Platform**: Registered workflow execution platforms (e.g., Arvados, SevenBridges)
-- **Workflow**: Platform-agnostic workflow identity (name only)
-- **WorkflowAttribute**: Key-value attributes for workflows
-- **WorkflowVersion**: Versioned workflow definitions (version string + definition URI)
-- **WorkflowVersionAlias**: Named pointers (e.g. production, development) to specific versions
-- **WorkflowDeployment**: Platform-specific deployments of workflow versions (links version to platform)
+- **Platform**: Registered workflow execution platforms
+- **ProjectWorkflow**: A reference workflow or a project copy of one. Holds the name and the source link. Disconnecting clears the link
+- **WorkflowVersion**: One immutable version, numbered from 1. A copy holds every version of its source, with the same numbers, and each copied version points at its source version. Holds the compressed definition, its content hash, and the engine id set on registration
+- **WorkflowVersionAttribute**: Key-value attributes on a version (used as engine tags)
 
 ### Batch Jobs
 
@@ -465,7 +410,6 @@ erDiagram
 4. **File → FileProject → Project**: Many-to-many (files can belong to projects via typed junction table)
 5. **File → FileSequencingRun → SequencingRun**: Many-to-many (files can belong to sequencing runs)
 6. **File → FileQCRecord → QCRecord**: Many-to-many (files can belong to QC records)
-7. **File → FilePipeline → Pipeline**: Many-to-many (files can belong to pipelines)
 9. **Project → QCRecord**: One-to-many (a project can have multiple QC records, enforced by FK on `qcrecord.project_id`). Nullable — run-scoped records have no project
 9a. **SequencingRun → QCRecord**: One-to-many (a sequencing run can have multiple QC records, enforced by FK on `qcrecord.sequencing_run_id`). Nullable — project-scoped records have no run. CHECK constraint ensures exactly one scope
 9b. **QCRecord → QCMetric → QCMetricSample → Sample**: QC metrics are organized hierarchically and can be associated with samples
@@ -473,11 +417,9 @@ erDiagram
 9d. **QCMetric.sequencing_run_id → SequencingRun**: Direct FK — which sequencing run the metric is about (e.g., demux stats)
 9e. **QCMetric.workflow_run_id**: Soft reference (plain UUID) to an external workflow execution DB
 10. **User → Authentication Tokens**: One-to-many (users can have multiple active sessions and tokens)
-11. **Workflow → WorkflowVersion**: One-to-many (a workflow has multiple versions)
-12. **WorkflowVersion → WorkflowVersionAlias**: One-to-many (a version can hold aliases such as `production` or `development`)
-13. **WorkflowVersion → WorkflowDeployment → Platform**: Many-to-many (versions are deployed on specific platforms)
-14. **Platform → WorkflowDeployment**: One-to-many (platforms host multiple workflow deployments)
-15. **Pipeline → PipelineWorkflow → Workflow**: Many-to-many (version-agnostic grouping)
+11. **ProjectWorkflow → WorkflowVersion**: One-to-many (a workflow has multiple versions)
+12. **ProjectWorkflow → ProjectWorkflow (source)**: Optional self-reference. A project copy points at its reference; a disconnect clears the link
+13. **WorkflowVersion → WorkflowVersion (source)**: Optional self-reference. A copied version points at the version it was copied from
 
 ## Unique Constraints
 
@@ -486,12 +428,12 @@ erDiagram
 - **FileProject**: `(file_id, project_id)` - Prevents duplicate file-project associations
 - **FileSequencingRun**: `(file_id, sequencing_run_id)` - Prevents duplicate file-run associations
 - **FileQCRecord**: `(file_id, qcrecord_id)` - Prevents duplicate file-qcrecord associations
-- **FilePipeline**: `(file_id, pipeline_id)` - Prevents duplicate file-pipeline associations
 - **FileSample**: `(file_id, sample_id)` - Prevents duplicate file-sample associations
 - **QCMetricSample**: `(qc_metric_id, sample_id)` - Prevents duplicate metric-sample associations
 - **SampleSequencingRun**: `(sample_id, sequencing_run_id)` - Prevents duplicate sample-run associations
-- **WorkflowDeployment**: `(workflow_version_id, engine)` - One deployment per version per platform
-- **WorkflowVersionAlias**: `(workflow_id, alias)` - One alias name per workflow
+- **ProjectWorkflow**: `(project_id, name)` - One workflow per name per project
+- **WorkflowVersion**: `(workflow_id, version)` - One row per version number per workflow
+- **WorkflowVersionAttribute**: `(workflow_version_id, key)` - One value per key per version
 - **ProjectAttribute**: `(project_id, key)` - One value per key per project
 - **SampleAttribute**: `(sample_id, key)` - One value per key per sample
 
@@ -516,18 +458,17 @@ Files support versioning through the composite unique constraint on `(uri, creat
 ### Sample-Run Association
 The **SampleSequencingRun** junction table tracks which samples were processed in which sequencing runs, with audit fields (`created_at`, `created_by`) for provenance.
 
-### Workflow Definition & Deployment
-The workflow system supports definition, versioning, and cross-platform deployment:
-- **Workflow**: Platform-agnostic identity (name + attributes)
-- **WorkflowVersion**: Immutable snapshot with a `version` string and `definition_uri`
-- **WorkflowVersionAlias**: Labels a specific version with a free-text alias name (re-pointable)
-- **WorkflowDeployment**: Links a version to a specific platform (e.g., version 1.2.0 deployed on Arvados)
+### Workflow Definition
+
+- **ProjectWorkflow**: Workflow identity within a project (name and source link)
+- **WorkflowVersion**: Immutable snapshot numbered from 1, with the definition body
+- Runs are submitted by version id. The GA4GH WES service looks it up with `GET /workflows/versions/{version_id}` and runs the returned `external_engine_workflow_id`
 
 Workflow execution tracking (runs) is handled by an external database via the GA4GH WES API. The `workflow_run_id` fields on QCRecord and QCMetric are plain UUIDs that act as soft references to that external system.
 
 ### Flexible Metadata
 Multiple tables use key-value pairs for extensible metadata:
-- ProjectAttribute, SampleAttribute, WorkflowAttribute
+- ProjectAttribute, SampleAttribute, WorkflowVersionAttribute
 - QCRecordMetadata, QCMetricValue
 - FileTag
 

@@ -149,7 +149,7 @@ def test_guard_count_is_recorded():
     than incidental.
     Everytime a new API endpoint is added, this number needs to be manually incremented.
     """
-    assert len(GUARDED) == 105
+    assert len(GUARDED) == 109
 
 
 def test_the_authentication_backlog_only_shrinks():

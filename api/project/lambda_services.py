@@ -3,11 +3,12 @@ Service functions to support registering a workflow with a platform
 '''
 import gzip
 import json
+import uuid
+
 import boto3
 from botocore.config import Config
 
 from core.config import get_settings
-from api.project.models import WorkflowVersion
 
 
 def _invoke_lambda(lambda_fn: str, payload: dict, read_timeout: int) -> dict:
@@ -33,42 +34,51 @@ def _invoke_lambda(lambda_fn: str, payload: dict, read_timeout: int) -> dict:
 
 
 def post_workflow_to_lambda(
-    workflow: WorkflowVersion,
-    first_version: str | None = None
+    *,
+    workflow_version_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    project_id: str,
+    name: str,
+    version_number: int,
+    body: bytes,
+    content_hash: str,
+    tags: dict[str, str],
+    first_engine_workflow_id: str | None = None,
 ) -> str | None:
     '''
-    This method posts the workflow to the lambda fn,
-    which is then responsible for registering the workflow on the supported execution engine.
-    The lambda fn returns an execution engine workflow id or None
+    Register one workflow version with the execution engine, through the Lambda.
 
-    If a previous_version_external_id is given, then we are updating an existing workflow
-    with a new version
+    `body` is the gzip-compressed definition. The first version of a workflow is
+    registered as a new engine workflow. Later versions pass the first version's
+    engine id as `first_engine_workflow_id`, and are registered as new versions of it.
+
+    Returns the engine workflow id, or None if no Lambda is configured.
     '''
     lambda_fn = get_settings().LAMBDA_WORKFLOW_ARN
     if lambda_fn is None:
         return None
     lambda_read_timeout = get_settings().LAMBDA_WORKFLOW_READ_TIMEOUT
 
-    # Construct lambda package
-    tags = {tag.key: tag.value for tag in (workflow.attributes or [])}
-    tags["ngs360_env"] = get_settings().ENVIRONMENT
-    tags["ngs360_project_id"] = workflow.workflow.project_id
-
     payload = {
         "source": "ngs360",
-        "tags": tags,
-        "body": gzip.decompress(workflow.body).decode("utf-8"),
-        "content_hash": workflow.content_hash,
-        "id": str(workflow.workflow.id),
-        "version_number": workflow.version,
+        "tags": {
+            **tags,
+            "ngs360_env": get_settings().ENVIRONMENT,
+            "ngs360_project_id": project_id,
+        },
+        "body": gzip.decompress(body).decode("utf-8"),
+        "content_hash": content_hash,
+        "id": str(workflow_id),
+        "workflow_version_id": str(workflow_version_id),
+        "version_number": version_number,
     }
 
-    if first_version is None:
+    if first_engine_workflow_id is None:
         payload["action"] = "create_workflow"
-        payload["name"] = workflow.workflow.name
+        payload["name"] = name
     else:
         payload["action"] = "create_workflow_version"
-        payload["external_workflow_id"] = first_version
+        payload["external_workflow_id"] = first_engine_workflow_id
 
     response = _invoke_lambda(lambda_fn, payload, lambda_read_timeout)
     return response['arn']

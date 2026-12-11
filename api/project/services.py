@@ -44,9 +44,7 @@ from api.project.models import (
     ProjectWorkflow,
     ProjectWorkflowCreate,
     WorkflowDefinitionInput,
-    WorkflowAttribute,
     WorkflowVersion,
-    WorkflowVersionAlias,
     WorkflowVersionAttribute,
 )
 from api.search.models import SearchDocument
@@ -1419,19 +1417,106 @@ def _read_workflow_body(workflow: WorkflowDefinitionInput) -> bytes:
     raise _bad_workflow("No workflow body or definition_uri provided")
 
 
+
+
+def _commit_or_conflict(session: Session, detail: str) -> None:
+    """ Commit, reporting a unique-constraint failure as 409 with `detail`. """
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from exc
+
+
+def _versions_of(session: Session, workflow: ProjectWorkflow) -> list[WorkflowVersion]:
+    """ All versions of a workflow, oldest first """
+    return list(session.exec(
+        select(WorkflowVersion)
+        .where(WorkflowVersion.workflow_id == workflow.id)
+        .order_by(WorkflowVersion.version)
+    ).all())
+
+
+def _latest_version_number(session: Session, workflow: ProjectWorkflow) -> int:
+    """ Highest version number a workflow holds, or 0 if it has none """
+    latest = session.exec(
+        select(func.max(WorkflowVersion.version)).where(
+            WorkflowVersion.workflow_id == workflow.id
+        )
+    ).one()
+    return latest or 0
+
+
+def _first_engine_workflow_id(session: Session, workflow: ProjectWorkflow) -> str | None:
+    """ The engine workflow id of version 1, which later versions are registered against """
+    first = session.exec(
+        select(WorkflowVersion).where(
+            WorkflowVersion.workflow_id == workflow.id,
+            WorkflowVersion.version == 1,
+        )
+    ).first()
+    return first.external_engine_workflow_id if first is not None else None
+
+
+def _register_version(
+    session: Session,
+    version: WorkflowVersion,
+    workflow: ProjectWorkflow,
+    tags: dict[str, str],
+    first_engine_workflow_id: str | None,
+) -> str | None:
+    """
+    Register `version` with the execution engine. Called before the version is
+    committed. If registration fails, the session is rolled back, so no version or
+    workflow row is left behind, and the caller gets 502.
+
+    Engine workflows already registered by earlier steps in the same request are
+    not removed; the engine has no delete call here, so they are left orphaned.
+    """
+    try:
+        return post_workflow_to_lambda(
+            workflow_version_id=version.id,
+            workflow_id=workflow.id,
+            project_id=workflow.project_id,
+            name=workflow.name,
+            version_number=version.version,
+            body=version.body,
+            content_hash=version.content_hash,
+            tags=tags,
+            first_engine_workflow_id=first_engine_workflow_id,
+        )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        session.rollback()
+        logger.exception(
+            "Engine registration failed for workflow %s version %s",
+            workflow.id, version.version,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not register '{workflow.name}' version {version.version} "
+                   "with the execution engine.",
+        ) from exc
+
+
+def _add_version_attributes(
+    session: Session, version: WorkflowVersion, attributes: list | None,
+) -> None:
+    for attr in attributes or []:
+        session.add(WorkflowVersionAttribute(
+            workflow_version_id=version.id, key=attr.key, value=attr.value,
+        ))
+
+
 def create_project_workflow(
     session: Session, project: Project, workflow: ProjectWorkflowCreate, created_by: str,
 ) -> ProjectWorkflow:
     '''
-    Create a workflow in a project along with its first version (version 1).
+    Create a reference workflow in a project, with its first version (version 1).
 
-    The body is read before anything is written, and the workflow and version
-    are committed together, so a failed read leaves no workflow behind.
+    The body is read and the version registered before anything is committed, so
+    a failed read or registration leaves no workflow behind.
     '''
     _raise_if_workflow_name_taken(session, project.project_id, workflow.name)
-    # Check duplicate keys here: the unique constraints would otherwise fail at
-    # commit and be reported as a duplicate workflow name.
-    check_duplicate_attribute_keys(workflow.attributes or [], "workflow attributes")
     check_duplicate_attribute_keys(
         workflow.version_attributes or [], "workflow version attributes",
     )
@@ -1442,38 +1527,29 @@ def create_project_workflow(
         name=workflow.name,
         created_by=created_by,
     )
-    session.add(new_workflow)
-    for attr in workflow.attributes or []:
-        session.add(WorkflowAttribute(
-            workflow_id=new_workflow.id, key=attr.key, value=attr.value,
-        ))
-
-    # definition_uri is a NOT NULL source reference; an inline body has none,
-    # so it is stored as an empty string.
     new_version = WorkflowVersion(
         workflow_id=new_workflow.id,
         version=1,
+        # definition_uri is a NOT NULL source reference; an inline body has none.
         definition_uri=workflow.definition_uri or "",
         body=compressed_body,
         inputs=workflow.inputs,
         outputs=workflow.outputs,
         created_by=created_by,
     )
-    session.add(new_version)
-    for attr in workflow.version_attributes or []:
-        session.add(WorkflowVersionAttribute(
-            workflowversion_id=new_version.id, key=attr.key, value=attr.value,
-        ))
+    tags = {attr.key: attr.value for attr in workflow.version_attributes or []}
+    new_version.external_engine_workflow_id = _register_version(
+        session, new_version, new_workflow, tags, None,
+    )
 
-    _commit_new_workflow(session, project.project_id, workflow.name)
+    session.add(new_workflow)
+    session.add(new_version)
+    _add_version_attributes(session, new_version, workflow.version_attributes)
+    _commit_or_conflict(
+        session,
+        f"Project {project.project_id} already has a workflow named '{workflow.name}'.",
+    )
     session.refresh(new_workflow)
-    session.refresh(new_version)
-
-    # Call Lambda fn to deploy v1 of workflow and store the deployment id
-    new_version.external_engine_workflow_id = post_workflow_to_lambda(new_version)
-    session.add(new_version)
-    session.commit()
-
     return new_workflow
 
 
@@ -1484,223 +1560,113 @@ def create_project_workflow_version(
     created_by: str,
 ) -> WorkflowVersion:
     '''
-    Add a version to an existing workflow, numbered one above its latest version.
-
-    The body is read before anything is written. The version and its attributes
-    are committed together. The unique (workflow_id, version) constraint rejects
-    a concurrent request that picked the same number, which is reported as 409.
+    Add a version to a workflow, numbered one above its latest version. The new
+    version is registered as a new version of the first version's engine workflow.
     '''
     check_duplicate_attribute_keys(data.version_attributes or [], "workflow version attributes")
     compressed_body = _read_workflow_body(data)
 
-    latest = session.exec(
-        select(func.max(WorkflowVersion.version)).where(
-            WorkflowVersion.workflow_id == workflow.id
-        )
-    ).one()
-    first_version = session.exec(
-        select(WorkflowVersion).where(
-            WorkflowVersion.workflow_id == workflow.id,
-            WorkflowVersion.version == 1
-        )
-    ).one()
     new_version = WorkflowVersion(
         workflow_id=workflow.id,
-        version=(latest or 0) + 1,
+        version=_latest_version_number(session, workflow) + 1,
         definition_uri=data.definition_uri or "",
         body=compressed_body,
         inputs=data.inputs,
         outputs=data.outputs,
         created_by=created_by,
     )
-    session.add(new_version)
-    for attr in data.version_attributes or []:
-        session.add(WorkflowVersionAttribute(
-            workflowversion_id=new_version.id, key=attr.key, value=attr.value,
-        ))
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Workflow {workflow.id} got a new version at the same time; retry.",
-        ) from exc
-    session.refresh(new_version)
-
-    # Call Lambda fn to deploy a new version of workflow and store the deployment id
-    new_version.external_engine_workflow_id = post_workflow_to_lambda(
-        new_version, first_version.external_engine_workflow_id
+    tags = {attr.key: attr.value for attr in data.version_attributes or []}
+    new_version.external_engine_workflow_id = _register_version(
+        session, new_version, workflow, tags, _first_engine_workflow_id(session, workflow),
     )
-    session.add(new_version)
-    session.commit()
 
+    session.add(new_version)
+    _add_version_attributes(session, new_version, data.version_attributes)
+    _commit_or_conflict(
+        session,
+        f"Workflow '{workflow.name}' got a new version at the same time; retry.",
+    )
+    session.refresh(new_version)
     return new_version
 
 
-def get_workflow_version(
-    session: Session,
-    source: ProjectWorkflow,
-    version: int | None = None,
-    alias: str | None = None,
+def resolve_version(
+    session: Session, workflow: ProjectWorkflow, version: int | None = None,
 ) -> WorkflowVersion:
     '''
-    Return the version of `source` named by `alias` or `version`, or its latest
-    version when neither is given. Raises 404 if there is no such version.
+    Return the version of `workflow` with this number, or its latest version when
+    `version` is None. Raises 404 if there is no such version.
     '''
-    if alias is not None:
-        found = session.exec(
-            select(WorkflowVersion)
-            .join(
-                WorkflowVersionAlias,
-                WorkflowVersionAlias.workflow_version_id == WorkflowVersion.id,
-            )
-            .where(
-                WorkflowVersionAlias.workflow_id == source.id,
-                WorkflowVersionAlias.alias == alias,
-            )
-        ).first()
-        detail = f"Workflow {source.id} has no alias '{alias}'."
-    elif version is not None:
-        found = session.exec(
-            select(WorkflowVersion).where(
-                WorkflowVersion.workflow_id == source.id,
-                WorkflowVersion.version == version,
-            )
-        ).first()
-        detail = f"Workflow {source.id} has no version {version}."
+    query = select(WorkflowVersion).where(WorkflowVersion.workflow_id == workflow.id)
+    if version is None:
+        query = query.order_by(WorkflowVersion.version.desc())
     else:
-        found = session.exec(
-            select(WorkflowVersion)
-            .where(WorkflowVersion.workflow_id == source.id)
-            .order_by(WorkflowVersion.version.desc())
-        ).first()
-        detail = f"Workflow {source.id} has no versions."
-
+        query = query.where(WorkflowVersion.version == version)
+    found = session.exec(query).first()
     if found is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+        target = "any version" if version is None else f"version {version}"
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workflow {workflow.id} has no {target}.",
+        )
     return found
 
 
-def _copy_version(
-    session: Session, workflow: ProjectWorkflow, version: WorkflowVersion, created_by: str,
-) -> WorkflowVersion:
-    '''
-    Add a copy of `version` (its body, metadata and version attributes) to
-    `workflow`, keeping the source version number. The copy's content_hash is
-    checked against its body on construction, which also verifies the copy.
-    '''
-    copied = WorkflowVersion(
-        workflow_id=workflow.id,
-        version=version.version,
-        definition_uri=version.definition_uri,
-        body=version.body,
-        compression=version.compression,
-        content_hash=version.content_hash,
-        inputs=version.inputs,
-        outputs=version.outputs,
-        created_by=created_by,
-    )
-    session.add(copied)
-    session.flush()
-    for attr in version.attributes or []:
-        session.add(WorkflowVersionAttribute(
-            workflowversion_id=copied.id, key=attr.key, value=attr.value,
-        ))
-    return copied
-
-
-def _mirror_aliases(
+def _copy_versions(
     session: Session,
     workflow: ProjectWorkflow,
-    source: ProjectWorkflow,
-    source_version: WorkflowVersion,
-    copied: WorkflowVersion,
+    source_versions: list[WorkflowVersion],
     created_by: str,
+    first_engine_workflow_id: str | None,
 ) -> None:
     '''
-    Point the copy's aliases at `copied` for every source alias that points at
-    `source_version`. An alias the copy already has is moved; otherwise it is created.
+    Add a copy of each source version to `workflow`, in version order, keeping the
+    source's version numbers. Each copy is registered with the engine before the
+    next one is made, against the first version's engine workflow.
     '''
-    for alias in source.aliases or []:
-        if alias.workflow_version_id != source_version.id:
-            continue
-        existing = session.exec(
-            select(WorkflowVersionAlias).where(
-                WorkflowVersionAlias.workflow_id == workflow.id,
-                WorkflowVersionAlias.alias == alias.alias,
-            )
-        ).first()
-        if existing is not None:
-            existing.workflow_version_id = copied.id
-        else:
-            session.add(WorkflowVersionAlias(
-                workflow_id=workflow.id,
-                workflow_version_id=copied.id,
-                alias=alias.alias,
-                created_by=created_by,
-            ))
-
-
-def _update_copy_in_place(
-    session: Session,
-    copy: ProjectWorkflow,
-    source: ProjectWorkflow,
-    version: WorkflowVersion,
-    created_by: str,
-) -> ProjectWorkflow:
-    '''
-    Add `version` to an existing copy of `source`. Copying a version the copy
-    already has with the same content changes nothing. A version number the copy
-    already uses for different content is a conflict.
-    '''
-    existing_version = session.exec(
-        select(WorkflowVersion).where(
-            WorkflowVersion.workflow_id == copy.id,
-            WorkflowVersion.version == version.version,
+    first_engine = first_engine_workflow_id
+    for source_version in sorted(source_versions, key=lambda v: v.version):
+        copied = WorkflowVersion(
+            workflow_id=workflow.id,
+            version=source_version.version,
+            source_version_id=source_version.id,
+            definition_uri=source_version.definition_uri,
+            body=source_version.body,
+            compression=source_version.compression,
+            content_hash=source_version.content_hash,
+            inputs=source_version.inputs,
+            outputs=source_version.outputs,
+            created_by=created_by,
         )
-    ).first()
-    if existing_version is not None:
-        if existing_version.content_hash != version.content_hash:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Workflow '{copy.name}' already has version {version.version} "
-                       "with different content.",
-            )
-        copied = existing_version
-    else:
-        copied = _copy_version(session, copy, version, created_by)
+        tags = {attr.key: attr.value for attr in source_version.attributes or []}
+        copied.external_engine_workflow_id = _register_version(
+            session, copied, workflow, tags, first_engine,
+        )
+        if first_engine is None:
+            first_engine = copied.external_engine_workflow_id
 
-    _mirror_aliases(session, copy, source, version, copied, created_by)
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Workflow '{copy.name}' changed at the same time; retry.",
-        ) from exc
-    session.refresh(copy)
-    return copy
+        session.add(copied)
+        session.flush()
+        _add_version_attributes(session, copied, source_version.attributes)
 
 
 def copy_project_workflow(
     session: Session,
     source: ProjectWorkflow,
     target: Project,
-    version: WorkflowVersion,
     created_by: str,
     name: str | None = None,
-) -> ProjectWorkflow:
+) -> tuple[ProjectWorkflow, bool]:
     '''
-    Copy one version of `source` (a version of `source`, passed in as `version`)
-    into the target project.
+    Copy `source` into the target project, with every one of its versions.
 
-    If the target already has a workflow with the name and it was copied from
-    `source`, the version is added to that workflow in place. Otherwise a new
-    workflow is created with the source's attributes and this version. Either
-    way, the source's aliases that point at this version are carried over.
-    Provenance (created_by, created_at) is set to the copy, not the source.
+    A workflow in the target with the same name decides the outcome:
+    - linked to `source`: it is returned unchanged;
+    - not linked to `source` (another reference, a disconnected copy, or one made
+      by hand): 409, and nothing changes.
+    With no workflow of that name, a new linked copy is created.
+
+    Returns the workflow and whether this call created it.
     '''
     new_name = name or source.name
 
@@ -1711,36 +1677,85 @@ def copy_project_workflow(
         )
     ).first()
     if existing is not None:
-        if existing.copied_from_workflow_id != source.id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Project {target.project_id} already has a workflow named '{new_name}'.",
-            )
-        return _update_copy_in_place(session, existing, source, version, created_by)
+        if existing.source_workflow_id == source.id:
+            return existing, False
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Project {target.project_id} already has a workflow named "
+                   f"'{new_name}' that is not a copy of workflow {source.id}.",
+        )
 
     workflow = ProjectWorkflow(
         project_id=target.project_id,
         name=new_name,
         created_by=created_by,
-        copied_from_workflow_id=source.id,
+        source_workflow_id=source.id,
     )
     session.add(workflow)
     session.flush()
 
-    for attr in source.attributes or []:
-        session.add(WorkflowAttribute(
-            workflow_id=workflow.id, key=attr.key, value=attr.value,
-        ))
-
-    copied = _copy_version(session, workflow, version, created_by)
-    _mirror_aliases(session, workflow, source, version, copied, created_by)
-
-    _commit_new_workflow(session, target.project_id, new_name)
+    _copy_versions(
+        session, workflow, _versions_of(session, source), created_by,
+        first_engine_workflow_id=None,
+    )
+    _commit_or_conflict(
+        session,
+        f"Project {target.project_id} already has a workflow named '{new_name}'.",
+    )
     session.refresh(workflow)
+    return workflow, True
 
-    # Call Lambda fn to deploy v1 of workflow and store the deployment id
-    copied.external_engine_workflow_id = post_workflow_to_lambda(copied)
-    session.add(copied)
-    session.commit()
 
+def update_project_workflow(
+    session: Session, workflow: ProjectWorkflow, created_by: str,
+) -> ProjectWorkflow:
+    '''
+    Bring a linked copy up to its source's latest version by copying the source
+    versions it does not have yet. The workflow's id and link do not change.
+    Nothing is copied if the copy is already current.
+    '''
+    if workflow.source_workflow_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Workflow '{workflow.name}' is not linked to a reference workflow, "
+                   "so it cannot be updated.",
+        )
+    source = get_workflow_by_id(session, workflow.source_workflow_id)
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Reference workflow {workflow.source_workflow_id} not found.",
+        )
+
+    current = _latest_version_number(session, workflow)
+    pending = [v for v in _versions_of(session, source) if v.version > current]
+    if not pending:
+        return workflow
+
+    _copy_versions(
+        session, workflow, pending, created_by,
+        first_engine_workflow_id=_first_engine_workflow_id(session, workflow),
+    )
+    _commit_or_conflict(
+        session, f"Workflow '{workflow.name}' changed at the same time; retry.",
+    )
+    session.refresh(workflow)
     return workflow
+
+
+def disconnect_workflow(session: Session, workflow: ProjectWorkflow) -> ProjectWorkflow:
+    '''
+    Clear the link to the reference. The workflow keeps its versions and id, and
+    can no longer be updated from the reference. Disconnecting twice is a no-op.
+    '''
+    if workflow.source_workflow_id is not None:
+        workflow.source_workflow_id = None
+        session.add(workflow)
+        session.commit()
+        session.refresh(workflow)
+    return workflow
+
+
+def get_workflow_version_by_id(session: Session, version_id: UUID) -> WorkflowVersion | None:
+    ''' Return one workflow version by its id, or None '''
+    return session.get(WorkflowVersion, version_id)
