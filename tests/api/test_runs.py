@@ -154,6 +154,82 @@ def test_add_run_with_invalid_ont_style_barcode(client: TestClient):
     assert response.status_code == 422
 
 
+def test_add_run_with_two_flow_cells(client: TestClient):
+    """
+    A run on a kit with two flow cells reports both serial numbers in
+    RunInfo.xml's single <Flowcell> element, joined by an underscore. That is
+    27 characters, and it has to be accepted and returned unchanged.
+    """
+    run_id = "20261210_SH01335_0025_ASC2335918-SC3"
+    flowcell_id = "BXE17325-2410_BXE17325-0619"
+    new_run = {
+        "run_id": run_id,
+        "run_date": "2026-12-10",
+        "machine_id": "SH01335",
+        "run_number": "25",
+        "flowcell_id": flowcell_id,
+        "status": RunStatus.IN_PROGRESS,
+    }
+
+    response = client.post("/api/v1/runs", json=new_run)
+    assert response.status_code == 201
+    assert response.json()["flowcell_id"] == flowcell_id
+
+    response = client.get(f"/api/v1/runs/{run_id}")
+    assert response.status_code == 200
+    assert response.json()["flowcell_id"] == flowcell_id
+
+
+def test_flowcell_id_column_holds_two_flow_cells():
+    """
+    The test database is SQLite, which does not enforce VARCHAR lengths, so the
+    test above cannot notice the column being too narrow. Pin the declared
+    width instead: the production database does enforce it.
+    """
+    column = SequencingRun.__table__.c.flowcell_id
+    assert column.type.length >= len("BXE17325-2410_BXE17325-0619")
+
+
+@pytest.mark.parametrize(
+    "field, limit",
+    [
+        ("run_id", 255),
+        ("machine_id", 25),
+        ("run_number", 50),
+        ("flowcell_id", 255),
+        ("experiment_name", 255),
+        ("run_folder_uri", 255),
+    ],
+)
+def test_add_run_rejects_values_longer_than_the_column(
+    client: TestClient, field: str, limit: int
+):
+    """
+    A value the database could not store is refused with a 422 that names the
+    field, instead of failing on insert.
+    """
+    new_run = {
+        "run_id": "TEST_RUN_WITH_OVERLONG_FIELD",
+        "run_date": "2019-01-10",
+        "machine_id": "MACHINE123",
+        "run_number": "5",
+        "flowcell_id": "FLOWCELL123",
+        "experiment_name": "Test Experiment",
+        "run_folder_uri": "s3://bucket/path/to/run",
+        "status": RunStatus.READY,
+    }
+    new_run[field] = "X" * (limit + 1)
+
+    response = client.post("/api/v1/runs", json=new_run)
+    assert response.status_code == 422
+    assert [field] == [error["field"] for error in response.json()["errors"]]
+
+    # At the limit it is accepted.
+    new_run[field] = "1" * limit
+    response = client.post("/api/v1/runs", json=new_run)
+    assert response.status_code == 201
+
+
 ###############################################################################
 # Test GET /api/v1/runs
 ###############################################################################
