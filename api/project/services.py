@@ -1418,8 +1418,6 @@ def _read_workflow_body(workflow: WorkflowDefinitionInput) -> bytes:
     raise _bad_workflow("No workflow body or definition_uri provided")
 
 
-
-
 def _commit_or_conflict(session: Session, detail: str) -> None:
     """ Commit, reporting a unique-constraint failure as 409 with `detail`. """
     try:
