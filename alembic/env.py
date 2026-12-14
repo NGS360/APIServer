@@ -20,8 +20,7 @@ from api.samples.models import Sample, SampleAttribute
 from api.settings.models import Setting
 from api.project.models import (
     Project,
-    WorkflowAttribute, WorkflowVersionAttribute, WorkflowVersionAlias,
-    WorkflowVersion, ProjectWorkflow
+    WorkflowVersionAttribute, WorkflowVersion, ProjectWorkflow
 )
 from api.runs.models import SequencingRun, SampleSequencingRun
 from api.vendors.models import Vendor
