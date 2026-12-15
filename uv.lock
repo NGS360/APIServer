@@ -1665,14 +1665,14 @@ wheels = [
 
 [[package]]
 name = "smart-open"
-version = "8.0.1"
+version = "10.0.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/76/53/9c513747547fd595d5c143259129ea8b9c3ea2f6b7bb9dcea2b1966ded3c/smart_open-8.0.1.tar.gz", hash = "sha256:18b1c4496003c6902be17c15f032b5c319f307c89c6ae9e6b028b508bed8b2cf", size = 61882, upload-time = "2026-07-15T13:56:10.492Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a2/bc/996730abe015800936c79ca1a4072f6a3df6903546b24d1bfb5e071456b7/smart_open-10.0.4.tar.gz", hash = "sha256:e32cd2c30ed00fd35b68559e275cc5e45bb511d28b89048179c4c1d665e31e0f", size = 66642, upload-time = "2026-12-10T14:36:10.032Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/96/325b8c507ccecc50421fecc0345a502ee6e4a44785af3c4e6ecbadad624a/smart_open-8.0.1-py3-none-any.whl", hash = "sha256:3e97f90e92a952cb57863dfe132082c400a52eeeb27c067692fb51dbcc5b0089", size = 73504, upload-time = "2026-07-15T13:56:09.033Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/16/3f25f1e91ba0e28382360ff5278e5837bf990902c8c1f0b9cd0672ac7065/smart_open-10.0.4-py3-none-any.whl", hash = "sha256:a3625c404225b7d3b0dec272841acb2132d77ae56518612837a69f394e719e90", size = 77707, upload-time = "2026-12-10T14:36:08.614Z" },
 ]
 
 [[package]]
