@@ -154,26 +154,23 @@ def message_role(msg: dict[str, Any]) -> str:
 
 
 def extract_text_from_message(msg: dict[str, Any]) -> str:
-    """Flatten a LangChain-style message ``content`` (str or list of parts) to text."""
+    """The text of a whole message, whose ``content`` is a str or a list of blocks.
+
+    Only text is read. Some models return content as a list that also carries
+    blocks that are not prose (the model's reasoning, its tool calls); those
+    are skipped, never stringified, so they cannot reach the user as raw data.
+    """
     content = msg.get("content", "")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict) and "text" in item:
-                parts.append(str(item["text"]))
-            else:
-                parts.append(str(item))
-        return "".join(parts)
+    if isinstance(content, (str, list)):
+        return chunk_text(msg)
     return str(content)
 
 
 def chunk_text(msg: dict[str, Any]) -> str:
     """The text of a message chunk, ignoring blocks that aren't text.
 
-    Unlike extract_text_from_message, never stringifies a block it doesn't
-    understand: content lists also carry tool_use blocks.
+    Never stringifies a block it doesn't understand: content lists also carry
+    tool_use and reasoning blocks.
     """
     content = msg.get("content")
     if isinstance(content, str):

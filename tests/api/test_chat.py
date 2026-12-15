@@ -15,6 +15,7 @@ import pytest
 from langgraph_sdk.errors import InternalServerError, NotFoundError
 
 from api.chat.models import MAX_CONTEXT_REFERENCES
+from api.chat.services import extract_text_from_message, transcript_from_state
 from core.deps import get_langgraph_client
 from main import app
 
@@ -1973,3 +1974,58 @@ def _nested_values(value):
     if isinstance(value, list):
         return [v for item in value for v in _nested_values(item)]
     return [value]
+
+
+# A model that returns content as a list of blocks: its reasoning, then either
+# a tool call (a working step) or the answer.
+_REASONING_BLOCK = {"type": "thinking", "thinking": "plan the query", "signature": "sig"}
+_TOOL_USE_BLOCK = {
+    "type": "tool_use",
+    "id": "toolu_1",
+    "name": "query_database",
+    "input": {"sql": "SELECT 1"},
+}
+
+
+def test_extract_text_reads_only_text_blocks():
+    """Reasoning and tool-call blocks are skipped, not stringified."""
+    answer = {"type": "ai", "content": [_REASONING_BLOCK, {"type": "text", "text": "42."}]}
+    step = {"type": "ai", "content": [_REASONING_BLOCK, _TOOL_USE_BLOCK]}
+
+    assert extract_text_from_message(answer) == "42."
+    assert extract_text_from_message(step) == ""
+    assert extract_text_from_message({"type": "ai", "content": "plain"}) == "plain"
+    assert extract_text_from_message({"type": "ai", "content": ["a", "b"]}) == "ab"
+
+
+def test_transcript_hides_block_content_working_steps():
+    """A reloaded thread shows the question and the answer, never raw blocks.
+
+    A tool-call step whose content is a list of non-text blocks has no text, so
+    it is dropped like the empty-content steps other models produce.
+    """
+    state = {
+        "messages": [
+            {"type": "human", "id": "h1", "content": "How many projects?"},
+            {"type": "ai", "id": "a1", "content": [_REASONING_BLOCK, _TOOL_USE_BLOCK]},
+            {"type": "tool", "id": "t1", "content": "42"},
+            {
+                "type": "ai",
+                "id": "a2",
+                "content": [_REASONING_BLOCK, {"type": "text", "text": "42 projects."}],
+            },
+        ]
+    }
+
+    assert transcript_from_state(state) == [
+        {
+            "id": "h1",
+            "role": "user",
+            "parts": [{"type": "text", "text": "How many projects?"}],
+        },
+        {
+            "id": "a2",
+            "role": "assistant",
+            "parts": [{"type": "text", "text": "42 projects."}],
+        },
+    ]
