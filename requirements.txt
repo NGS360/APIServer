@@ -177,7 +177,7 @@ pyjwt==2.15.1
     # via ngs360-server
 pymysql==1.2.4
     # via ngs360-server
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
     # via
     #   botocore
     #   opensearch-py
