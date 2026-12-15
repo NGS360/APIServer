@@ -18,9 +18,9 @@ authlib==1.9.11
     # via ngs360-server
 bcrypt==5.1.0
     # via ngs360-server
-boto3==1.44.19
+boto3==1.44.23
     # via ngs360-server
-botocore==1.44.20
+botocore==1.44.23
     # via
     #   boto3
     #   s3transfer
@@ -117,7 +117,7 @@ langchain-protocol==0.0.18
     # via
     #   langchain-core
     #   langgraph-sdk
-langgraph-sdk==0.4.14
+langgraph-sdk==0.4.17
     # via ngs360-server
 langsmith==0.10.15
     # via langchain-core
@@ -135,14 +135,14 @@ markupsafe==3.0.3
     #   mako
 mdurl==0.1.2
     # via markdown-it-py
+meteorjson==3.13.0
+    # via langgraph-sdk
 opensearch-protobufs==1.2.0
     # via opensearch-py
 opensearch-py==3.2.0
     # via ngs360-server
-orjson==3.11.9
-    # via
-    #   langgraph-sdk
-    #   langsmith
+orjson==3.11.9 ; platform_python_implementation != 'PyPy'
+    # via langsmith
 packaging==26.2
     # via
     #   langchain-core
@@ -277,7 +277,7 @@ uuid-utils==0.17.0
     # via
     #   langchain-core
     #   langsmith
-uvicorn==0.55.0
+uvicorn==0.56.0
     # via
     #   fastapi
     #   fastapi-cli
