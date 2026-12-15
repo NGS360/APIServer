@@ -1,6 +1,8 @@
 """
 Services for managing sequencing runs.
 """
+import csv
+import io
 import json
 import yaml
 import boto3
@@ -278,6 +280,25 @@ def reindex_runs(
     add_objects_to_index(client, search_docs, "illumina_runs")
 
 
+def _parse_samplesheet(handle) -> dict:
+    """
+    Parse an Illumina samplesheet from an open text handle.
+
+    Raises ValueError (or csv.Error) when the samplesheet is not valid,
+    e.g. two samples share the same index combination on a lane.
+    :return: The Header, Reads, Settings, DataCols and Data sections.
+    """
+    sample_sheet = json.loads(IlluminaSampleSheet(handle).to_json())
+    data = sample_sheet.get('Data') or []
+    return {
+        'Header': sample_sheet.get('Header', {}),
+        'Reads': sample_sheet.get('Reads', []),
+        'Settings': sample_sheet.get('Settings', {}),
+        'DataCols': list(data[0].keys()) if data else [],
+        'Data': data,
+    }
+
+
 def get_run_samplesheet(session: Session, run_id: str):
     """
     Retrieve the samplesheet for a given sequencing run.
@@ -317,15 +338,14 @@ def get_run_samplesheet(session: Session, run_id: str):
             # Open with utf-8-sig so a leading UTF-8 BOM is stripped before
             # the samplesheet is parsed if present
             with smart_open(sample_sheet_path, 'r', encoding='utf-8-sig') as f:
-                sample_sheet = IlluminaSampleSheet(f)
-            sample_sheet = sample_sheet.to_json()
-            sample_sheet = json.loads(sample_sheet)
-            sample_sheet_json['Header'] = sample_sheet['Header']
-            sample_sheet_json['Reads'] = sample_sheet['Reads']
-            sample_sheet_json['Settings'] = sample_sheet['Settings']
-            if sample_sheet['Data']:
-                sample_sheet_json['DataCols'] = list(sample_sheet['Data'][0].keys())
-            sample_sheet_json['Data'] = sample_sheet['Data']
+                sample_sheet_json.update(_parse_samplesheet(f))
+        except (ValueError, csv.Error) as e:
+            # The stored samplesheet is not valid (bad encoding, duplicate
+            # indexes, ...). Tell the caller why instead of failing with 500.
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"SampleSheet.csv for run {run_id} could not be parsed: {e}"
+            ) from e
         except FileNotFoundError:
             # Samplesheet not found, signal with 204 response
             return Response(
@@ -455,10 +475,32 @@ def upload_samplesheet(
     # Define the path to upload the samplesheet
     samplesheet_path = f"{run.run_folder_uri}/SampleSheet.csv"
 
+    # Validate before writing, so an invalid file never replaces the
+    # samplesheet that is already stored for the run.
+    content = file.file.read()
+    try:
+        # Decode with utf-8-sig so a leading UTF-8 BOM is stripped before
+        # the samplesheet is parsed (some Windows tools emit a BOM).
+        text = content.decode('utf-8-sig')
+    except UnicodeDecodeError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "Invalid samplesheet: the file is not UTF-8 text. "
+                "The file was not saved."
+            )
+        ) from e
+    try:
+        sample_sheet_json = _parse_samplesheet(io.StringIO(text, newline=''))
+    except (ValueError, csv.Error) as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Invalid samplesheet: {e}. The file was not saved."
+        ) from e
+
     try:
         # Upload the file using smart_open
         with smart_open(samplesheet_path, 'wb') as out_file:
-            content = file.file.read()
             out_file.write(content)
     except NoCredentialsError as e:
         error_type = f"{type(e).__module__}.{type(e).__name__}"
@@ -467,28 +509,7 @@ def upload_samplesheet(
             detail=f"Error uploading samplesheet: {error_type}: {str(e)}"
         ) from e
 
-    # After successful upload, read back the samplesheet to return its content
-    try:
-        # Open with utf-8-sig so a leading UTF-8 BOM is stripped before
-        # the samplesheet is parsed (some Windows tools emit a BOM).
-        with smart_open(samplesheet_path, 'r', encoding='utf-8-sig') as f:
-            sample_sheet = IlluminaSampleSheet(f)
-        sample_sheet = sample_sheet.to_json()
-        sample_sheet = json.loads(sample_sheet)
-        sample_sheet_json = {
-            'Summary': sample_sheet.get('Summary', {}),
-            'Header': sample_sheet.get('Header', {}),
-            'Reads': sample_sheet.get('Reads', []),
-            'Settings': sample_sheet.get('Settings', {}),
-            'DataCols': list(sample_sheet['Data'][0].keys()) if sample_sheet.get('Data') else [],
-            'Data': sample_sheet.get('Data', [])
-        }
-        return IlluminaSampleSheetResponseModel(**sample_sheet_json)
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error reading back uploaded samplesheet: {type(e).__name__}: {str(e)}"
-        ) from e
+    return IlluminaSampleSheetResponseModel(Summary={}, **sample_sheet_json)
 
 ###############################################################################
 # Demultiplex Workflows
