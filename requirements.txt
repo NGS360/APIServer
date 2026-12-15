@@ -224,7 +224,7 @@ shellingham==1.5.4
     # via typer
 six==1.17.0
     # via python-dateutil
-smart-open==8.0.1
+smart-open==10.0.4
     # via ngs360-server
 sniffio==1.3.1
     # via langsmith
