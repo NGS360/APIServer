@@ -587,6 +587,37 @@ def test_get_run_samplesheet_no_result(client: TestClient, session: Session):
     assert response.status_code == 204
 
 
+def test_get_run_samplesheet_invalid_samplesheet(client: TestClient, session: Session):
+    """A stored samplesheet that cannot be parsed returns 422 with the reason"""
+
+    # This fixture's SampleSheet.csv has two samples with the same index pair
+    run_folder = (
+        Path(__file__).parent.parent / "fixtures" / "190110_MACHINE123_0004_DUPINDEX"
+    )
+
+    new_run = SequencingRun(
+        id=uuid4(),
+        run_id="190110_MACHINE123_0004_DUPINDEX",
+        run_date=datetime.date(2019, 1, 10),
+        machine_id="MACHINE123",
+        run_number="4",
+        flowcell_id="DUPINDEX",
+        experiment_name="Test Experiment",
+        run_folder_uri=run_folder.as_posix(),
+        status=RunStatus.READY,
+    )
+    session.add(new_run)
+    session.commit()
+
+    run_id = "190110_MACHINE123_0004_DUPINDEX"
+    response = client.get(f"/api/v1/runs/{run_id}/samplesheet")
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail.startswith(f"SampleSheet.csv for run {run_id} could not be parsed: ")
+    assert "Sample index combination for Sample_2" in detail
+    assert "has already been added on this lane or flowcell: Sample_1" in detail
+
+
 @patch('api.runs.services.smart_open')
 def test_get_run_samplesheet_no_s3_credentials(
     mock_smart_open, client: TestClient, session: Session
@@ -791,6 +822,110 @@ def test_upload_run_samplesheet(client: TestClient, session: Session, tmp_path: 
         files = {"file": ("SampleSheet.csv", f, "text/csv")}
         response = client.post(f"/api/v1/runs/{run_id}/samplesheet", files=files)
     assert response.status_code == 201
+    data = response.json()
+    assert data["Header"]["Experiment Name"] == "Test Experiment"
+    assert data["Reads"] == [151, 151]
+    assert [row["Sample_ID"] for row in data["Data"]] == ["Sample_1", "Sample_2"]
+    assert "index2" in data["DataCols"]
+
+    # The uploaded bytes are stored unchanged in the run folder
+    with open("tests/fixtures/190110_MACHINE123_0001_FLOWCELL123/SampleSheet.csv", "rb") as f:
+        assert (run_folder / "SampleSheet.csv").read_bytes() == f.read()
+
+
+VALID_SAMPLESHEET = Path("tests/fixtures/190110_MACHINE123_0001_FLOWCELL123/SampleSheet.csv")
+DUPLICATE_INDEX_SAMPLESHEET = Path(
+    "tests/fixtures/190110_MACHINE123_0004_DUPINDEX/SampleSheet.csv"
+)
+
+
+def _add_upload_run(session: Session, run_folder: Path) -> str:
+    """Add a run whose folder is ``run_folder`` and return its run_id"""
+    new_run = SequencingRun(
+        id=uuid4(),
+        run_id="190110_MACHINE123_0001_FLOWCELL123",
+        run_date=datetime.date(2019, 1, 10),
+        machine_id="MACHINE123",
+        run_number="1",
+        flowcell_id="FLOWCELL123",
+        experiment_name="Test Experiment",
+        run_folder_uri=run_folder.as_posix(),
+        status=RunStatus.READY,
+    )
+    session.add(new_run)
+    session.commit()
+    return new_run.run_id
+
+
+def test_upload_run_samplesheet_with_bom(
+    client: TestClient, session: Session, tmp_path: Path
+):
+    """A samplesheet with a UTF-8 BOM is accepted and stored as uploaded"""
+    run_id = _add_upload_run(session, tmp_path)
+    content = b"\xef\xbb\xbf" + VALID_SAMPLESHEET.read_bytes()
+
+    files = {"file": ("SampleSheet.csv", content, "text/csv")}
+    response = client.post(f"/api/v1/runs/{run_id}/samplesheet", files=files)
+    assert response.status_code == 201
+    data = response.json()
+    assert "IEMFileVersion" in data["Header"]
+    assert len(data["Data"]) == 2
+    assert (tmp_path / "SampleSheet.csv").read_bytes() == content
+
+
+def test_upload_run_samplesheet_invalid_is_rejected(
+    client: TestClient, session: Session, tmp_path: Path
+):
+    """An invalid samplesheet is rejected with the reason and is not stored"""
+    run_id = _add_upload_run(session, tmp_path)
+
+    files = {
+        "file": ("SampleSheet.csv", DUPLICATE_INDEX_SAMPLESHEET.read_bytes(), "text/csv")
+    }
+    response = client.post(f"/api/v1/runs/{run_id}/samplesheet", files=files)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail.startswith("Invalid samplesheet: ")
+    assert "Sample index combination for Sample_2" in detail
+    assert "has already been added on this lane or flowcell: Sample_1" in detail
+    assert detail.endswith("The file was not saved.")
+    assert not (tmp_path / "SampleSheet.csv").exists()
+
+
+def test_upload_run_samplesheet_invalid_keeps_existing(
+    client: TestClient, session: Session, tmp_path: Path
+):
+    """A rejected upload leaves the samplesheet already stored for the run intact"""
+    run_id = _add_upload_run(session, tmp_path)
+    existing = VALID_SAMPLESHEET.read_bytes()
+    (tmp_path / "SampleSheet.csv").write_bytes(existing)
+
+    files = {
+        "file": ("SampleSheet.csv", DUPLICATE_INDEX_SAMPLESHEET.read_bytes(), "text/csv")
+    }
+    response = client.post(f"/api/v1/runs/{run_id}/samplesheet", files=files)
+    assert response.status_code == 422
+    assert (tmp_path / "SampleSheet.csv").read_bytes() == existing
+
+    # The run's samplesheet is still readable
+    response = client.get(f"/api/v1/runs/{run_id}/samplesheet")
+    assert response.status_code == 200
+    assert len(response.json()["Data"]) == 2
+
+
+def test_upload_run_samplesheet_not_utf8_is_rejected(
+    client: TestClient, session: Session, tmp_path: Path
+):
+    """A file that is not UTF-8 text is rejected and is not stored"""
+    run_id = _add_upload_run(session, tmp_path)
+
+    files = {"file": ("SampleSheet.csv", b"\xff\xfe[\x00H\x00", "text/csv")}
+    response = client.post(f"/api/v1/runs/{run_id}/samplesheet", files=files)
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "Invalid samplesheet: the file is not UTF-8 text. The file was not saved."
+    )
+    assert not (tmp_path / "SampleSheet.csv").exists()
 
 
 def test_search_runs(client: TestClient):
