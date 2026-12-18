@@ -1526,6 +1526,35 @@ def test_chat_stream_reports_an_upstream_error_event_as_a_failure(
     assert chunks[-1]["message"] == "Upstream error: Recursion limit of 25 reached"
 
 
+def test_chat_stream_explains_an_authentication_refusal(client, fake_langgraph):
+    """A run the agent refuses for authentication says so.
+
+    The agent platform keeps the error type but swaps the agent's wording for
+    "An internal error occurred", which gives the user nothing to act on. The
+    payload here is the one the platform sends for such a run.
+    """
+    fake_langgraph(
+        FakeLangGraphClient(
+            script=[
+                SimpleNamespace(event="metadata", data={"run_id": "r1"}),
+                SimpleNamespace(
+                    event="error",
+                    data={
+                        "error": "AuthenticationError",
+                        "message": "An internal error occurred",
+                    },
+                ),
+            ]
+        )
+    )
+
+    chunks = _stream_chunks(client, text="hi")
+
+    assert [c["type"] for c in chunks] == ["thread", "error"]
+    assert "could not verify your sign-in" in chunks[-1]["message"]
+    assert "internal error" not in chunks[-1]["message"]
+
+
 def test_chat_stream_stops_reading_after_an_upstream_error(client, fake_langgraph):
     """The error is terminal: text already sent stays, nothing after it is read."""
     fake_langgraph(
