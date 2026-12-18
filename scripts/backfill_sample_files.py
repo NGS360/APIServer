@@ -137,16 +137,21 @@ def list_s3_objects(
 
 # Illumina BCL Convert / bcl2fastq pattern:
 #   <SampleID>_S<number>[_L<lane>]_(R|I)<read>_001.fastq.gz
-# Lane is optional (--no-lane-splitting), read can be R1/R2/I1/I2.
+# Lane is optional (--no-lane-splitting). The read is R1/R2, an index read
+# (I1/I2), or R3/R4 -- some library types put a barcode or index in its own
+# numbered read -- and all of them belong to the same sample. .fq.gz is accepted
+# for .fastq.gz here and in the two read-pair patterns below: without it a
+# <SampleID>_R1.fq.gz pair falls through to GENERIC_PATTERN, which keeps the
+# read token in the name and so splits the pair into two "samples".
 # Uses a greedy match for sample_id up to the LAST _S\d+ occurrence
 # to handle sample names that contain _S or _R.
 ILLUMINA_PATTERN = re.compile(
-    r"^(?P<sample_id>.+)_S\d+(?:_L\d+)?_[RI][12]_\d+\.fastq\.gz$"
+    r"^(?P<sample_id>.+)_S\d+(?:_L\d+)?_[RI][1-4]_\d+\.(?:fastq|fq)\.gz$"
 )
 
 # Simpler patterns: <SampleID>_R1.fastq.gz or <SampleID>.R1.fastq.gz
 SIMPLE_READ_PATTERN = re.compile(
-    r"^(?P<sample_id>.+?)[._]R[12]\.fastq\.gz$"
+    r"^(?P<sample_id>.+?)[._][RI][1-4]\.(?:fastq|fq)\.gz$"
 )
 
 # SRA / ENA read-pair naming: <SampleID>_1.fastq.gz or <SampleID>_2.fastq.gz
@@ -154,7 +159,7 @@ SIMPLE_READ_PATTERN = re.compile(
 # tried before GENERIC_PATTERN so the _1/_2 read suffix is stripped rather than
 # folded into the sample name (which would split a pair into two "samples").
 SRA_READ_PATTERN = re.compile(
-    r"^(?P<sample_id>.+?)_[12]\.fastq\.gz$"
+    r"^(?P<sample_id>.+?)_[12]\.(?:fastq|fq)\.gz$"
 )
 
 # Generic: just strip extension(s)
@@ -200,12 +205,20 @@ def extract_sample_id_from_filename(filename: str) -> str | None:
 # token and the extension (<sample>_1.clipped.fastq.gz, as some vendors deliver);
 # without it such a pair falls through to the single-end rule below and both
 # mates are tagged R1.
+#
+# Index reads (_I1/_I2) and third/fourth reads (_R3/_R4) keep their own token as
+# the tag. They are not a mate of the pair, and tagging them R1 -- which is what
+# the single-end rule below would do -- puts a second, unpaired file in the R1
+# column of every sample that has them. Tagged I1/I2/R3/R4 they stay attached to
+# the sample and out of the R1/R2 columns.
 _STEP = r"(?:\.[A-Za-z]+)?"
 MATE_PATTERNS = [
-    # Illumina: _R1_001.fastq.gz, _R1.fastq.gz, etc.
-    re.compile(rf"_R(?P<read>[12])(?:_\d+)?{_STEP}\.(?:fastq|fq)(?:\.gz)?$"),
+    # Illumina: _R1_001.fastq.gz, _R1.fastq.gz, _I1_001.fastq.gz, etc.
+    re.compile(
+        rf"_(?P<mate>[RI][1-4])(?:_\d+)?{_STEP}\.(?:fastq|fq)(?:\.gz)?$"
+    ),
     # Dot-delimited: <sample>.R1.fastq.gz
-    re.compile(rf"\.R(?P<read>[12]){_STEP}\.(?:fastq|fq)(?:\.gz)?$"),
+    re.compile(rf"\.(?P<mate>[RI][1-4]){_STEP}\.(?:fastq|fq)(?:\.gz)?$"),
     # Spelled out: <sample>_read1.fastq.gz / _read2 (older vendor deliveries)
     re.compile(rf"[_.]read(?P<read>[12]){_STEP}\.(?:fastq|fq)(?:\.gz)?$"),
     # SRA / ENA read-pair naming: <sample>_1.fastq.gz / _2.fastq.gz
@@ -221,13 +234,15 @@ FASTQ_SUFFIXES = (".fastq.gz", ".fq.gz", ".fastq", ".fq")
 
 def extract_mate_from_filename(filename: str) -> str | None:
     """
-    Return the "mate" tag for a FASTQ: "R1"/"R2" for a read-pair, "R1" for a
+    Return the "mate" tag for a FASTQ: "R1"/"R2" for a read-pair, the read's
+    own token for an index or extra read ("I1", "I2", "R3", "R4"), "R1" for a
     single-end FASTQ, or None for a non-FASTQ file (which has no mate column).
     """
     for pattern in MATE_PATTERNS:
         match = pattern.search(filename)
         if match:
-            return f"R{match.group('read')}"
+            groups = match.groupdict()
+            return groups.get("mate") or f"R{groups['read']}"
     if filename.endswith(FASTQ_SUFFIXES):
         return "R1"
     return None

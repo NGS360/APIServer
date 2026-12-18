@@ -53,3 +53,45 @@ def test_fastq_without_read_token_is_single_end_r1(filename):
 
 def test_non_fastq_has_no_mate():
     assert script.extract_mate_from_filename("sample.bam") is None
+
+
+@pytest.mark.parametrize("filename, mate", [
+    # index reads are not a mate of the pair: they keep their own token
+    ("S1_S3_L001_I1_001.fastq.gz", "I1"),
+    ("S1_S3_I2_001.fastq.gz", "I2"),
+    ("S1_I1.fastq.gz", "I1"),
+    # nor is a third or fourth read
+    ("S1_S3_L001_R3_001.fastq.gz", "R3"),
+    ("S1_S3_R4_001.fastq.gz", "R4"),
+    ("S1.R3.fq.gz", "R3"),
+])
+def test_index_and_extra_reads_keep_their_own_tag(filename, mate):
+    assert script.extract_mate_from_filename(filename) == mate
+
+
+@pytest.mark.parametrize("filename, sample_id", [
+    # Illumina demux naming, with and without a lane
+    ("S1_S3_L001_R1_001.fastq.gz", "S1"),
+    ("S1_S3_R2_001.fastq.gz", "S1"),
+    ("S1_S3_L001_R1_001.fq.gz", "S1"),
+    # index and extra reads belong to the same sample as R1/R2
+    ("S1_S3_L001_I1_001.fastq.gz", "S1"),
+    ("S1_S3_I2_001.fastq.gz", "S1"),
+    ("S1_S3_L001_R3_001.fastq.gz", "S1"),
+    # a sample name that itself contains _S<n> or _R<n>
+    ("lib_S2_R1_S7_L002_R2_001.fastq.gz", "lib_S2_R1"),
+    # simple read-pair naming
+    ("S1_R1.fastq.gz", "S1"),
+    ("S1.R2.fastq.gz", "S1"),
+    ("S1_R1.fq.gz", "S1"),
+    ("S1_R2.fq.gz", "S1"),
+    ("S1_I1.fastq.gz", "S1"),
+    # SRA / ENA
+    ("SRR100_1.fastq.gz", "SRR100"),
+    ("SRR100_2.fq.gz", "SRR100"),
+    # no read token: the name is the sample
+    ("sample.fastq.gz", "sample"),
+    ("sample.bam", "sample"),
+])
+def test_sample_id_from_filename(filename, sample_id):
+    assert script.extract_sample_id_from_filename(filename) == sample_id
