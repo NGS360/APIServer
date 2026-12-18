@@ -237,13 +237,29 @@ def message_tuple(data: Any) -> tuple[dict[str, Any], dict[str, Any]] | None:
     return None
 
 
+# The error type the agent raises when it refuses a run because the caller's
+# delegated token is missing, rejected, or could not be checked. The agent
+# platform passes the type through but replaces the agent's own wording with
+# "An internal error occurred", so the type is the only usable signal.
+AGENT_AUTH_ERROR_TYPE = "AuthenticationError"
+AGENT_AUTH_ERROR_TEXT = (
+    "The chat agent could not verify your sign-in. Sign out, sign in again and "
+    "retry. If this keeps happening, the agent may be unable to reach the "
+    "NGS360 API to check it."
+)
+
+
 def upstream_error_text(data: Any) -> str:
     """The message from an ``error`` stream event, as an error frame's text.
 
-    The payload's shape is the graph's, so both keys it might use are tried and
-    an unusable one still yields something to show.
+    An authentication refusal gets its own wording, because what the platform
+    sends in its place tells the user nothing they can act on. Otherwise the
+    payload's shape is the graph's, so both keys it might use are tried and an
+    unusable one still yields something to show.
     """
     if isinstance(data, dict):
+        if data.get("error") == AGENT_AUTH_ERROR_TYPE:
+            return AGENT_AUTH_ERROR_TEXT
         for key in ("message", "error"):
             value = data.get(key)
             if isinstance(value, str) and value.strip():
